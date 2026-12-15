@@ -4,7 +4,6 @@
 #include <QApplication>
 #include <QCursor>
 #include <QGridLayout>
-#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -160,20 +159,10 @@ CalculatorWindow::CalculatorWindow(calc::Calculator* calculator,
     outer->setSpacing(0);
     outer->setSizeConstraint(QLayout::SetFixedSize);
 
-    auto* header = new QHBoxLayout;
     auto* title = new QLabel(windowTitle(), card_);
     title->setObjectName(QStringLiteral("cardTitle"));
-    header->addWidget(title);
-    header->addStretch();
-    auto* closeButton = new QPushButton(QStringLiteral("✕"), card_);
-    closeButton->setObjectName(QStringLiteral("closeButton"));
-    closeButton->setAccessibleName(tr("Close QuickCalc"));
-    closeButton->setToolTip(closeButton->accessibleName());
-    closeButton->setFixedSize(24, 24);
-    closeButton->setFocusPolicy(Qt::StrongFocus);
-    header->addWidget(closeButton);
-    connect(closeButton, &QPushButton::clicked, this, &QWidget::close);
-    outer->addLayout(header);
+    title->setMinimumHeight(24);  // Keep the display and keypad at their original positions.
+    outer->addWidget(title);
     outer->addSpacing(4);
 
     display_->setObjectName(QStringLiteral("display"));
@@ -362,5 +351,7 @@ void CalculatorWindow::applyKey(Key key)
 
 void CalculatorWindow::updateDisplay()
 {
-    display_->setText(QString::fromStdString(calculator_->display()));
+    // QLineEdit keeps long expressions selectable and scrolls to the cursor
+    // at the end of newly set text, so the latest input stays in view.
+    display_->setText(QString::fromStdString(calculator_->calculationDisplay()));
 }

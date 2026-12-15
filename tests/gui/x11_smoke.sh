@@ -122,25 +122,44 @@ run_smoke() {
     printf 'X11 smoke: mapped %s×%s window at (%s, %s), centered in %s×%s.\n' \
         "$width" "$height" "$x" "$y" "$screen_width" "$screen_height"
 
+    # The former close-button position is part of the inert title row.
+    click "$((width - 26))" 26
     expect_display 0
-    click_key 1 0 # 7
+    click_key 3 1 # 2
     click_key 2 3 # +
-    click_key 1 1 # 8
+    expect_display '2+'
+    click_key 3 2 # 3
+    expect_display '2+3'
     click_key 3 3 # =
-    expect_display 15
-    press Delete 7 period 5 asterisk 3 Return
+    expect_display 5
+
+    press Delete 2 plus
+    expect_display '2+'
+    press 3
+    expect_display '2+3'
+    press Return
+    expect_display 5
+    press Delete 7 period 5 asterisk
+    expect_display '7.5*'
+    press 3
+    expect_display '7.5*3'
+    press equal
     expect_display 22.5
-    press Delete 9 slash 0 KP_Enter
+    press Delete 9 slash 0
+    expect_display '9/0'
+    press KP_Enter
     expect_display '<error>'
     press c
     expect_display 0
-    press 8 3 BackSpace minus 2 KP_Enter
+    press 8 3 BackSpace minus 2
+    expect_display '8-2'
+    press KP_Enter
     expect_display 6
 
     click_key 0 0 # Focus AC before dismissal.
     press Escape
     wait_for_exit
-    printf 'X11 smoke: mouse and keyboard arithmetic, error recovery, and Escape passed.\n'
+    printf 'X11 smoke: live keypad and keyboard input, error recovery, and Escape without a close control passed.\n'
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

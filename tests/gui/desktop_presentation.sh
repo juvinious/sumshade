@@ -146,6 +146,15 @@ if probe == 'card':
     x0, x1 = min(p % width for p in positions), max(p % width for p in positions)
     y0, y1 = positions[0] // width, positions[-1] // width
     print(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+elif probe == 'title-row':
+    left, top, card_width = map(int, args)
+    # The right side of the title row used to contain the close button.
+    # That area now has only the opaque card background, in either mode.
+    start_x, end_x = left + card_width // 2, left + card_width - 14
+    empty_row = bytes((34, 35, 45)) * (end_x - start_x)
+    for y in range(top + 14, top + 38):
+        if data[(y * width + start_x) * 3:(y * width + end_x) * 3] != empty_row:
+            sys.exit(f'{image}: expected an empty right side of the title row (no close control)')
 elif probe in ('compact', 'full-overlay', 'weston-baseline', 'weston-restored'):
     left, top, card_width, card_height = map(int, args[1:]) if len(args) > 1 else (0, 0, 0, 0)
     baseline = bytes((80, 120, 149)) * (width * height) if probe == 'weston-baseline' else read(args[0])
@@ -191,7 +200,8 @@ card_mapped() {
 find_card() {
     await 'could not find the rendered card in the compositor output' card_mapped
     [[ $card_w == 308 && $card_h == 394 ]] || fail "expected a 308x394 card at 1x scale; got $box"
-    printf '%s: rendered card %sx%s at (%s, %s).\n' "$mode" "$card_w" "$card_h" "$card_x" "$card_y"
+    pixels title-row current "$card_x" "$card_y" "$card_w"
+    printf '%s: rendered card %sx%s at (%s, %s), with no close control.\n' "$mode" "$card_w" "$card_h" "$card_x" "$card_y"
 }
 
 frame_restored() {
@@ -404,7 +414,10 @@ run_overlay() {
     start_overlay 1
     click "$((card_x + 46))" "$((card_y + 195))"   # 7
     click "$((card_x + 262))" "$((card_y + 249))"  # +
+    click "$((card_x + card_w / 2))" "$((card_y + 74))"
+    await 'GUI did not show 7+ after the keypad operator' copy_display '7+'
     xdotool key 8 period
+    await 'GUI did not show 7+8. after keyboard entry' copy_display '7+8.'
     expect_state '8.' '[]' add
     xdotool key Escape
     wait_closed Escape
@@ -412,12 +425,16 @@ run_overlay() {
 
     start_overlay 0
     click "$((card_x + card_w / 2))" "$((card_y + 74))"
-    await 'GUI did not restore 8. from the dismissed overlay' copy_display '8.'
+    await 'GUI did not restore 7+8. from the dismissed overlay' copy_display '7+8.'
     xdotool key 5
+    await 'GUI did not show the continued expression' copy_display '7+8.5'
     click "$((card_x + 262))" "$((card_y + 303))"  # =
     expect_state 15.5 '["15.5"]'
-    click "$((card_x + card_w - 26))" "$((card_y + 26))"
-    wait_closed 'in-app close'
+    click "$((card_x + card_w - 26))" "$((card_y + 26))"  # Former close position.
+    click "$((card_x + card_w / 2))" "$((card_y + 74))"
+    await 'GUI did not stay open and show 15.5' copy_display 15.5
+    xdotool key Escape
+    wait_closed Escape
     expect_restored_frame
 
     start_overlay 1
@@ -430,7 +447,7 @@ run_overlay() {
     click "$sx" "$sy"
     await 'positive control did not deliver ButtonPress to the sentinel' grep -q '^ButtonPress event' right.log
     await 'positive control did not deliver ButtonRelease to the sentinel' grep -q '^ButtonRelease event' right.log
-    printf 'XFWM/xcb: retained keypad input and restored operation; Escape, close, and backdrop cleared the frame; sentinel received only the exposed click.\n'
+    printf 'XFWM/xcb: live input and a restored expression; Escape and backdrop cleared the frame; sentinel received only the exposed click.\n'
 }
 
 run_no_pkg_config() {
@@ -450,10 +467,10 @@ run_no_pkg_config() {
     click "$((card_x + 46))" "$((card_y + 195))"
     xdotool key plus 8 Return
     expect_state 15 '["15"]'
-    click "$((card_x + card_w - 26))" "$((card_y + 26))"
-    wait_closed 'in-app close'
+    xdotool key Escape
+    wait_closed Escape
     expect_restored_frame
-    printf 'XFWM/xcb without FindPkgConfig: centered fallback over a running compositor; outside click, input, and close passed.\n'
+    printf 'XFWM/xcb without FindPkgConfig: centered fallback over a running compositor; outside click, input, and Escape passed.\n'
 }
 
 setup_weston() {
@@ -537,16 +554,12 @@ run_native() {
     parent_key Escape
     wait_closed Escape
     expect_restored_frame
-    launch_native native-close
-    parent_click "$((card_x + card_w - 26))" "$((card_y + 26))"
-    wait_closed 'in-app close'
-    expect_restored_frame
-    printf 'Weston/wayland: compact xdg-shell fallback, placement left to Weston; no dimming/outside dismissal; input, Escape, and close passed.\n'
+    printf 'Weston/wayland: compact xdg-shell fallback, placement left to Weston; no dimming/outside dismissal; input and Escape passed.\n'
 }
 
 run_xwayland() {
     local action
-    for action in Escape close backdrop; do
+    for action in Escape backdrop; do
         start_app xcb "xwayland-$action" env -u WAYLAND_DISPLAY
         mapped_app
         [[ $(geometry "$window") == '0 0 1024 768 32' ]] || fail 'expected the 1024x768 alpha client in this Weston/XWayland fixture'
@@ -561,13 +574,12 @@ run_xwayland() {
                 expect_state 15 '["15"]'
                 parent_key Escape
                 ;;
-            close) parent_click "$((card_x + card_w - 26))" "$((card_y + 26))" ;;
             backdrop) parent_click 950 680 ;;
         esac
         wait_closed "$action"
         expect_restored_frame
     done
-    printf 'Weston/XWayland (xcb): centered alpha client, composited dimming, input, and all three dismissal paths passed. Frame/stack properties above are compositor-specific.\n'
+    printf 'Weston/XWayland (xcb): centered alpha client, composited dimming, input, Escape, and backdrop dismissal passed. Frame/stack properties above are compositor-specific.\n'
 }
 
 start_xserver xvfb Xvfb -screen 0 1664x850x24 -dpi 96
