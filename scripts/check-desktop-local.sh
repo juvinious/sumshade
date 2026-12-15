@@ -70,7 +70,7 @@ run_check() {
     PATH="$usr/bin:$PATH" \
         LD_LIBRARY_PATH="$lib:$lib/weston:$lib/libweston-14" \
         WESTON_MODULE_MAP="x11-backend.so=$backend;desktop-shell.so=$shell;xwayland.so=$xwayland_module" \
-        WESTON_DATA_DIR="$data" QUICKCALC_WESTON_LIBEXEC="$libexec" \
+        WESTON_DATA_DIR="$data" SUMSHADE_WESTON_LIBEXEC="$libexec" \
         ./scripts/check.sh "$1"
 }
 

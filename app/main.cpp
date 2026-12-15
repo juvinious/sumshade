@@ -6,11 +6,11 @@
 int main(int argc, char* argv[])
 {
     QApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("quickcalc"));
-    app.setApplicationDisplayName(QStringLiteral("QuickCalc"));
-    app.setDesktopFileName(QStringLiteral("quickcalc"));
+    app.setApplicationName(QStringLiteral("sumshade"));
+    app.setApplicationDisplayName(QStringLiteral("Sumshade"));
+    app.setDesktopFileName(QStringLiteral("sumshade"));
 
-    quickcalc::Session session;
+    sumshade::Session session;
     (void)session.load(); // Missing or invalid state leaves the calculator at its default.
 
     CalculatorWindow window(&session.calculator(), [&session](calc::Key key) {

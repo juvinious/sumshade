@@ -16,7 +16,7 @@
 #include <sstream>
 #include <utility>
 
-namespace quickcalc {
+namespace sumshade {
 namespace {
 
 using State = calc::Calculator::State;
@@ -25,6 +25,8 @@ using Operation = calc::Calculator::Operation;
 constexpr int formatVersion = 1;
 constexpr qint64 maxFileBytes = 8192;
 const auto fileName = QStringLiteral("session.json");
+// Keep reading and writing QuickCalc's v1 session in place, regardless of Qt identity.
+const auto stateNamespace = QStringLiteral("quickcalc");
 
 template <typename Enum>
 using EnumName = std::pair<Enum, const char*>;
@@ -70,10 +72,10 @@ QString defaultStateDirectory() {
     const auto xdgStateHome = qEnvironmentVariable("XDG_STATE_HOME");
     // On Linux an absolute filesystem path starts with '/'. In particular,
     // Qt resource paths and relative XDG paths are not state directories.
-    if (xdgStateHome.startsWith(QLatin1Char('/'))) {
-        return QDir(xdgStateHome).filePath(QStringLiteral("quickcalc"));
-    }
-    return QDir::home().filePath(QStringLiteral(".local/state/quickcalc"));
+    const QDir stateHome(xdgStateHome.startsWith(QLatin1Char('/'))
+                             ? xdgStateHome
+                             : QDir::home().filePath(QStringLiteral(".local/state")));
+    return stateHome.filePath(stateNamespace);
 }
 
 std::string encodeValue(long double value) {
@@ -192,4 +194,4 @@ bool Session::save() const {
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
 }
 
-} // namespace quickcalc
+} // namespace sumshade

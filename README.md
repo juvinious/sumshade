@@ -1,6 +1,6 @@
-# QuickCalc
+# Sumshade
 
-A compact, dark Qt Widgets calculator for Linux, inspired by Flameshot's overlay. It does not require or integrate with Flameshot. It remembers where you left off, but has no history browser, expression parser, or global hotkey.
+Sumshade (formerly QuickCalc) is a compact, dark Qt Widgets calculator for Linux, inspired by Flameshot's overlay. It does not require or integrate with Flameshot. It remembers where you left off, but has no history browser, expression parser, or global hotkey. See the [cursory GitHub naming check](docs/naming-check.md) for the search results and their limits.
 
 ## Build and launch
 
@@ -13,10 +13,25 @@ From the source directory, using a single-config generator such as Make or Ninja
 ```sh
 cmake -S . -B build -DBUILD_TESTING=OFF
 cmake --build build
-./build/quickcalc
+./build/sumshade
 ```
 
-To open QuickCalc from a keyboard shortcut, create a **custom keyboard shortcut** in your desktop settings. Use the absolute path to the executable (quote it if it contains spaces), and choose an unused key combination. QuickCalc does not register a system-wide shortcut itself.
+### Update shortcuts and window rules
+
+Sumshade does not register a system-wide shortcut. Create a **custom keyboard shortcut** in your desktop settings or edit your existing shortcut to point to the absolute path to `build/sumshade` (quote the path if it contains spaces). The CMake target is `sumshade`; it does not build a `quickcalc` alias. A reused build directory can still contain the old binary, so a shortcut pointing to it may launch the old app instead of failing.
+
+If you made a `.desktop` launcher, update its `Exec=` command and set `Name=Sumshade`. The project does not ship or update a `.desktop` file. If your desktop groups windows by desktop-file ID, use `sumshade.desktop` for your launcher; update any pins that referred to `quickcalc.desktop` if you rename the file. If you use `StartupWMClass=`, change a `quickcalc` match to `sumshade`.
+
+Update custom rules that match the old identifiers. These are the defaults without desktop or Qt overrides, verified with Qt 6.10.2:
+
+| Match | QuickCalc | Sumshade |
+| --- | --- | --- |
+| Window title (X11, XWayland, and native Wayland) | `QuickCalc` | `Sumshade` |
+| Native Wayland `xdg-shell` app ID (Qt desktop file name, without `.desktop`) | `quickcalc` | `sumshade` |
+| X11 / XWayland `WM_CLASS` (instance, class) | `"quickcalc", "quickcalc"` | `"sumshade", "sumshade"` |
+| X11 / XWayland `_GTK_APPLICATION_ID` and `_KDE_NET_WM_DESKTOP_FILE` | `quickcalc` | `sumshade` |
+
+Use the match fields your compositor or window manager supports. A rule based on the executable name or path also needs the updated command name. These changes do not affect [saved sessions](#local-session-and-recent-results).
 
 ## Controls
 
@@ -27,23 +42,27 @@ To open QuickCalc from a keyboard shortcut, create a **custom keyboard shortcut*
 | Evaluate | `=` | `=`, Enter/Return, keypad Enter |
 | Reset calculation and saved results | `AC` | `C` or Delete (also a hardware Clear key if present) |
 | Delete the last entry character | `⌫` | Backspace |
-| Dismiss QuickCalc | In-app `✕`, or click the dimmed backdrop when present | Escape |
+| Dismiss Sumshade | Click the dimmed backdrop when present | Escape |
+
+The display shows the calculation as you type it, using `+`, `-`, `*`, and `/`: for example, `2+`, then `2+3`, then `5` after evaluation. This works with both the keyboard and the on-screen keypad.
 
 Numeric keypad digits and operators work with Num Lock on; a keypad decimal comma is treated as `.`. Calculator keys also work when a keypad button has focus. You can select and copy the read-only display text with Ctrl+C; this does not clear the calculation. If division by zero shows an error, use **AC** or a Clear binding to start over.
 
 ## Local session and recent results
 
-QuickCalc restores the display and any unfinished operation on launch. It saves the current calculation and up to 32 of the most recent completed results locally in a versioned `session.json` file. There is no UI for viewing or recalling those results. With an absolute `XDG_STATE_HOME`, the file is `$XDG_STATE_HOME/quickcalc/session.json`; if the variable is unset, empty, or relative, the file is `~/.local/state/quickcalc/session.json`.
+Sumshade restores the display and any unfinished operation on launch. It saves the current calculation and up to 32 of the most recent completed results locally in a versioned `session.json` file. There is no UI for viewing or recalling those results.
 
-Each calculator key attempts an atomic save. Dismissal is not a reset. **AC** and all Clear bindings reset the display to `0`, cancel any unfinished operation, and save an empty list of results. If state is missing, unreadable, or invalid, QuickCalc starts in the default state. If a write fails, you can keep calculating, but that change might not survive relaunch.
+Sumshade still reads and writes QuickCalc's original version-1 session file in place; there is no move, copy, or conversion to perform. With an absolute `XDG_STATE_HOME`, the file is `$XDG_STATE_HOME/quickcalc/session.json`; if the variable is unset, empty, or relative, the file is `~/.local/state/quickcalc/session.json`. Keep the same state directory when switching executables. If you also run an old QuickCalc binary, it uses the same file, so avoid running both against it at once.
+
+Each calculator key attempts an atomic save. Dismissal is not a reset. **AC** and all Clear bindings reset the display to `0`, cancel any unfinished operation, and save an empty list of results. If state is missing, unreadable, or invalid, Sumshade starts in the default state. If a write fails, you can keep calculating, but that change might not survive relaunch.
 
 ## Overlay and fallback
 
-- **Composited X11 (`xcb`):** QuickCalc requests one frameless, above-normal window over the display containing the pointer at launch (primary display if none is detected). The calculator is centered on that display; the translucent backdrop dims that display only. A backdrop click dismisses the overlay and is not passed through. The window manager still controls focus, stacking, and placement; QuickCalc does not override system windows or reposition itself as the pointer moves.
-- **X11 fallback:** If QuickCalc cannot use a translucent overlay (for example, no compositor, no suitable alpha visual, or a build without XCB development support), it requests a compact frameless window centered in the chosen screen's available area. Panel space can be included if Qt cannot obtain the work area, especially with multiple monitors.
-- **Native Wayland:** QuickCalc uses the compact frameless fallback. The compositor controls placement and stacking. Where supported, you can configure a desktop window rule matching title `QuickCalc` or app ID `quickcalc`. Running via XWayland does not guarantee the X11 overlay or its placement.
+- **Composited X11 (`xcb`):** Sumshade requests one frameless, above-normal window over the display containing the pointer at launch (primary display if none is detected). The calculator is centered on that display; the translucent backdrop dims that display only. A backdrop click dismisses the overlay and is not passed through. The window manager still controls focus, stacking, and placement; Sumshade does not override system windows or reposition itself as the pointer moves.
+- **X11 fallback:** If Sumshade cannot use a translucent overlay (for example, no compositor, no suitable alpha visual, or a build without XCB development support), it requests a compact frameless window centered in the chosen screen's available area. Panel space can be included if Qt cannot obtain the work area, especially with multiple monitors.
+- **Native Wayland:** Sumshade uses the compact frameless fallback. The compositor controls placement and stacking. Running via XWayland does not guarantee the X11 overlay or its placement.
 
-With the fallback there is no dimming or outside-click dismissal. Use Escape or the in-app `✕`.
+Neither mode has an in-app close button. Use Escape in either mode; the fallback has no dimming or outside-click dismissal.
 
 ## Verification
 
@@ -53,7 +72,7 @@ The check script performs a fresh out-of-source build and runs `core.calculator`
 ./scripts/check.sh
 ```
 
-Add `--x11` to also test a separate **production-only `quickcalc` executable** on private Xvfb servers with no window manager. The smoke test checks centered fallback geometry, mouse and keyboard arithmetic, error recovery, and Escape. The restart test drives the GUI across fresh launches with isolated state directories. It checks restoration and completion of an unfinished calculation, retained results, reset across launches via AC and Delete, and usable calculation when state is missing, malformed, or cannot be written. Python reads the state file to check history, which the GUI does not expose.
+Add `--x11` to also test a separate **production-only `sumshade` executable** on private Xvfb servers with no window manager. The smoke test checks centered fallback geometry, mouse and keyboard arithmetic, error recovery, and Escape. The restart test drives the GUI across fresh launches with isolated state directories. It checks restoration and completion of an unfinished calculation, retained results, reset across launches via AC and Delete, and usable calculation when state is missing, malformed, or cannot be written. For compatibility, it also launches Sumshade from fresh copies of a checked-in QuickCalc v1 fixture: it verifies the restored expression, checks that evaluation retains the old results, then clears and relaunches with each of AC and Delete. Python reads the state file to check history, which the GUI does not expose. The fixture is synthetic; no real user state is used.
 
 ```sh
 ./scripts/check.sh --x11
@@ -83,7 +102,7 @@ cmake -S . -B build/no-pkg-config -DBUILD_TESTING=OFF -DCMAKE_DISABLE_FIND_PACKA
 cmake --build build/no-pkg-config
 ```
 
-`--no-pkg-config` does this in a scratch build, checks that `QUICKCALC_HAVE_XCB` is absent from the compile commands and that `quickcalc` does not directly import `xcb_get_selection_owner`, then runs the fallback over a compositor that owns the X11 compositing selection. Qt's `xcb` plugin can still use XCB; the optional QuickCalc overlay implementation is the code omitted from this build.
+`--no-pkg-config` does this in a scratch build, checks that `SUMSHADE_HAVE_XCB` is absent from the compile commands and that `sumshade` does not directly import `xcb_get_selection_owner`, then runs the fallback over a compositor that owns the X11 compositing selection. Qt's `xcb` plugin can still use XCB; the optional Sumshade overlay implementation is the code omitted from this build.
 
 #### Checkout-local tools on Ubuntu
 
@@ -99,7 +118,20 @@ This entry point requires Bash, APT, `dpkg-deb`, network access to the configure
 
 The script uses `apt-get download` for `xserver-xephyr`, `weston`, `xwayland`, `libweston-14-0`, `libaml0t64`, `libei1`, `libfreerdp-server3-3`, `libneatvnc0`, `liboeffis1`, and `libseat1`. It extracts them into a unique `.check-build.tools.*` directory in the checkout and removes that directory on exit. It does not install packages, update indexes, or change package sources. The tool and library search paths and Weston's module map, data directory, and helper directory are set only for the `check.sh` subprocesses.
 
-#### Results on the integrated executable
+#### Results on Sumshade
+
+On Ubuntu 26.04.1 with Qt 6.10.2, `./scripts/check.sh --x11` exited 0 (core, storage, offscreen GUI, bare-Xvfb smoke, and legacy session restart). `./scripts/check-desktop-local.sh` exited 0: all four of these child commands ran against production-only `sumshade` binaries, with no skipped modes.
+
+| Exact child argv | Exit | Coverage |
+| --- | --- | --- |
+| `["./scripts/check.sh", "--desktop-x11"]` | 0 | XFWM/Xephyr at 1×, two side-by-side monitors: X11 identity, overlay geometry, dimming and stacking, no close control, live input and restart, Escape, and backdrop dismissal without click-through. |
+| `["./scripts/check.sh", "--desktop-wayland"]` | 0 | Native Weston at 1×: `sumshade` app ID and `Sumshade` title, compact fallback without dimming or a close control, input, Escape, and no outside-click dismissal. Placement was left to Weston. |
+| `["./scripts/check.sh", "--desktop-xwayland"]` | 0 | Weston/XWayland at 1×: X11 identity, centered alpha overlay without a close control, dimming, input, Escape, and backdrop dismissal. XWayland stacking against ordinary windows was not verified. |
+| `["./scripts/check.sh", "--no-pkg-config"]` | 0 | XFWM/Xephyr at 1×: no compiled XCB overlay, X11 identity, centered frameless fallback without a close control, no dimming or outside-click dismissal, input, and Escape. |
+
+#### Historical QuickCalc desktop results
+
+These runs predate the Sumshade rename and the removal of the in-app close button. They are retained for fixture and cleanup context.
 
 Ubuntu 26.04.1, Qt 6.10.2, XFWM 4.20.0, Xephyr 21.1.22, Weston 14.0.2, and Xwayland 24.1.10. Before running the bootstrap, direct calls to the four `check.sh` commands below each exited 1 before configuring: `--desktop-x11` and `--no-pkg-config` required `Xephyr`; `--desktop-wayland` and `--desktop-xwayland` required `weston`. These reproduced the combined-base prerequisite failures.
 
@@ -140,7 +172,7 @@ No physical desktop, mixed-DPI or fractional-scale setup, vertically offset moni
 For a desktop test, record the desktop and compositor/window manager, Qt backend (`xcb` or `wayland`), display layout/scales, and which steps passed:
 
 1. **Composited X11:** Start with the pointer away from the center and an ordinary window underneath. Confirm that the frameless calculator opens centered and above ordinary windows, with a visibly translucent backdrop on the chosen display. Check that the keypad is legible and that clicking inside it performs arithmetic without dismissal.
-2. **Dismissal:** Try Escape, the in-app `✕`, and a backdrop click in separate launches. Each should remove both calculator and dimming. Place a harmless clickable control underneath the backdrop and verify that it does not receive the dismissing click.
+2. **Dismissal:** Check that there is no in-app close button. Try Escape and a backdrop click in separate launches. Each should remove both calculator and dimming. Place a harmless clickable control underneath the backdrop and verify that it does not receive the dismissing click.
 3. **Multiple displays:** Relaunch with the pointer on each display, including a non-primary one, with mixed scales or offsets if available. Confirm that only the chosen display is dimmed and that the card is centered on it. Note any panel, focus, or window-manager effects.
-4. **Fallback and native Wayland:** Test X11 without compositing and a native Wayland launch (`QT_QPA_PLATFORM=wayland ./build/quickcalc`). Expect a compact frameless window, no dimming, and no outside-click dismissal. Check input and both Escape and `✕`. Note Wayland placement and, if configured, verify a compositor rule separately. If testing XWayland, record it separately from native Wayland.
-5. **Session:** To avoid changing normal history, launch each time with the same temporary absolute `XDG_STATE_HOME`. Enter `7 + 8.`, dismiss, reopen to `8.`, and finish with `5 =` to get `15.5`. Reopen and confirm the result. Use AC, dismiss, and relaunch to `0`; repeat with Delete after a new calculation. Verify keypad input, Backspace, Ctrl+C, and error recovery as needed.
+4. **Fallback and native Wayland:** Test X11 without compositing and a native Wayland launch (`QT_QPA_PLATFORM=wayland ./build/sumshade`). Expect a compact frameless window, no dimming, and no outside-click dismissal. Check input, the absence of a close button, and Escape dismissal. Note Wayland placement and, if configured, verify a compositor rule separately. If testing XWayland, record it separately from native Wayland.
+5. **Session:** To avoid changing normal history, launch each time with the same temporary absolute `XDG_STATE_HOME`. Enter `7 + 8.`, dismiss, reopen to `7+8.`, and finish with `5 =` to get `15.5`. Reopen and confirm the result. Use AC, dismiss, and relaunch to `0`; repeat with Delete after a new calculation. Verify keypad input, Backspace, Ctrl+C, and error recovery as needed.

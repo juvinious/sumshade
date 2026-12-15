@@ -100,16 +100,21 @@ start_app() {
 }
 
 wait_closed() {
-    await "QuickCalc did not exit after $1" app_stopped
-    wait "$app_pid" || fail "QuickCalc did not exit cleanly after $1"
+    await "Sumshade did not exit after $1" app_stopped
+    wait "$app_pid" || fail "Sumshade did not exit cleanly after $1"
     children[app_slot]=''
 }
 
 app_stopped() { ! kill -0 "$app_pid" 2>/dev/null; }
 
 mapped_app() {
-    await 'expected one mapped QuickCalc window for the launched PID (check the Qt xcb plugin)' \
-        find_visible --onlyvisible --all --pid "$app_pid" --name '^QuickCalc$'
+    await 'expected one mapped Sumshade window for the launched PID (check the Qt xcb plugin)' \
+        find_visible --onlyvisible --all --pid "$app_pid" --name '^Sumshade$'
+    local wm_class
+    wm_class=$(xprop -id "$window" WM_CLASS)
+    [[ $wm_class == 'WM_CLASS(STRING) = "sumshade", "sumshade"' ]] || fail "unexpected X11 identity: $wm_class"
+    printf '%s\n' "$wm_class"
+    xprop -id "$window" _GTK_APPLICATION_ID _KDE_NET_WM_DESKTOP_FILE
 }
 
 # All rendering probes read the parent Xvfb output window, not the calculator's
@@ -137,7 +142,7 @@ def read(name):
 
 data = read(image)
 if probe == 'card':
-    # The QuickCalc card's opaque background is #22232d. Its exposed margins
+    # The Sumshade card's opaque background is #22232d. Its exposed margins
     # reach all four edges. Use its actual rendered bounds, not a guess based
     # on the X window geometry or on a compositor's placement policy.
     positions = [m.start() // 3 for m in re.finditer(b'\x22\x23\x2d', data) if m.start() % 3 == 0]
@@ -192,7 +197,7 @@ PY
 }
 
 card_mapped() {
-    if app_stopped; then fail 'QuickCalc exited before drawing its card (check the Qt platform plugin)'; fi
+    if app_stopped; then fail 'Sumshade exited before drawing its card (check the Qt platform plugin)'; fi
     frame current
     box=$(pixels card current) && read -r card_x card_y card_w card_h <<< "$box"
 }
@@ -256,7 +261,7 @@ PY
 
 compositor_owned() {
     # xprop reads properties, not selection ownership. Check the selection
-    # without depending on any QuickCalc code (also used in the no-XCB check).
+    # without depending on any Sumshade code (also used in the no-XCB check).
     python3 - <<'PY'
 import ctypes as c
 import sys
@@ -304,9 +309,9 @@ xfconfd_ready() {
 setup_xfwm() {
     local xfconfd
     xfconfd=$(find_xfconfd) || fail 'could not find xfconfd; install Xfconf or put xfconfd on PATH'
-    start_xserver xephyr Xephyr -screen 1600x650 -dpi 96 -no-host-grab -title QuickCalc-test-Xephyr
+    start_xserver xephyr Xephyr -screen 1600x650 -dpi 96 -no-host-grab -title Sumshade-test-Xephyr
     output_width=1600 output_height=650
-    output_window=$(DISPLAY="$outer" XAUTHORITY="$outer_auth" xdotool search --onlyvisible --name '^QuickCalc-test-Xephyr$')
+    output_window=$(DISPLAY="$outer" XAUTHORITY="$outer_auth" xdotool search --onlyvisible --name '^Sumshade-test-Xephyr$')
     [[ $output_window =~ ^[0-9]+$ ]] || fail 'expected one parent Xephyr output window'
     # Keep one X root (for Composite) with two named RandR 1.5 monitors.
     local connector layout
@@ -377,7 +382,7 @@ assert_stack() {
             break
         fi
     done
-    fail "sentinel is not below QuickCalc in bottom-to-top EWMH stack: $order"
+    fail "sentinel is not below Sumshade in bottom-to-top EWMH stack: $order"
 }
 
 assert_no_xfwm_frame() {
@@ -483,28 +488,28 @@ animation=none
 startup-animation=none
 close-animation=none
 INI
-    if [[ -n ${QUICKCALC_WESTON_LIBEXEC:-} ]]; then
+    if [[ -n ${SUMSHADE_WESTON_LIBEXEC:-} ]]; then
         printf 'client=%s/weston-desktop-shell\n[input-method]\npath=%s/weston-keyboard\n' \
-            "$QUICKCALC_WESTON_LIBEXEC" "$QUICKCALC_WESTON_LIBEXEC" >> weston.ini
+            "$SUMSHADE_WESTON_LIBEXEC" "$SUMSHADE_WESTON_LIBEXEC" >> weston.ini
     fi
     if [[ $mode == --desktop-xwayland ]]; then
         make_auth xwayland
-        export QUICKCALC_TEST_XAUTH="$auth" QUICKCALC_TEST_XWAYLAND
-        QUICKCALC_TEST_XWAYLAND=$(command -v Xwayland)
+        export SUMSHADE_TEST_XAUTH="$auth" SUMSHADE_TEST_XWAYLAND
+        SUMSHADE_TEST_XWAYLAND=$(command -v Xwayland)
         cat > launch-xwayland <<'BASH'
 #!/usr/bin/env bash
-exec "$QUICKCALC_TEST_XWAYLAND" "$@" -auth "$QUICKCALC_TEST_XAUTH" -nolisten tcp
+exec "$SUMSHADE_TEST_XWAYLAND" "$@" -auth "$SUMSHADE_TEST_XAUTH" -nolisten tcp
 BASH
         chmod 700 launch-xwayland
         printf '[xwayland]\npath=%s/launch-xwayland\n' "$scratch" >> weston.ini
         extra+=(--xwayland)
     fi
-    weston --backend=x11 --renderer=pixman --width=1024 --height=768 --scale=1 --socket=qc-test \
+    weston --backend=x11 --renderer=pixman --width=1024 --height=768 --scale=1 --socket=sumshade-test \
         --idle-time=0 --config="$scratch/weston.ini" --log=weston.log "${extra[@]}" > weston-stderr.log 2>&1 &
     children+=("$!")
     await 'Weston did not create the private Wayland socket (requires the Weston X11 backend and desktop shell)' \
-        test -S "$XDG_RUNTIME_DIR/qc-test"
-    export WAYLAND_DISPLAY=qc-test
+        test -S "$XDG_RUNTIME_DIR/sumshade-test"
+    export WAYLAND_DISPLAY=sumshade-test
     output_width=1024 output_height=768
     await 'Weston did not map its parent output' weston_output_mapped
     # Generate real parent-X input for Weston's seat, not direct input to Qt.
@@ -537,7 +542,8 @@ weston_baseline() {
 launch_native() {
     start_app wayland "$1" env -u DISPLAY -u XAUTHORITY WAYLAND_DEBUG=client
     find_card
-    grep -Eq 'xdg_toplevel#[0-9]+\.set_app_id\("quickcalc"\)' "$1.log"
+    grep -Eq 'xdg_toplevel#[0-9]+\.set_app_id\("sumshade"\)' "$1.log"
+    grep -Eq 'xdg_toplevel#[0-9]+\.set_title\("Sumshade"\)' "$1.log"
     grep -Eq 'xdg_surface#[0-9]+\.set_window_geometry\(0, 0, 308, 394\)' "$1.log"
     pixels compact current baseline "$card_x" "$card_y" "$card_w" "$card_h"
 }
