@@ -130,6 +130,74 @@ void testClearAndErrors() {
     expect(calculator, "numeric overflow", {}, "Error");
 }
 
+void check(bool condition, const char* label) {
+    if (!condition) {
+        ++failures;
+        std::cerr << label << '\n';
+    }
+}
+
+void testSnapshot() {
+    using State = Calculator::State;
+    using Operation = Calculator::Operation;
+
+    Calculator calculator;
+    expect(calculator, "unfinished calculation before snapshot",
+           {K::Digit1, K::Divide, K::Digit3, K::Equals, K::Multiply, K::Digit3, K::Decimal},
+           "3.");
+    const auto unfinished = calculator.snapshot();
+    check(unfinished.state == State::Entry && unfinished.pending == Operation::Multiply,
+          "snapshot captures entry state and pending operator");
+
+    Calculator restored;
+    check(restored.restore(unfinished), "valid unfinished snapshot restores");
+    expect(restored, "restores trailing decimal", {}, "3.");
+    expect(restored, "restores the unrounded accumulator and pending operation", {K::Equals},
+           "1");
+
+    const auto result = restored.snapshot();
+    const Calculator::Snapshot invalid[] = {
+        {State::Value, Operation::Add, "1", 1},
+        {State::AwaitingOperand, Operation::None, "1", 1},
+        {State::Value, Operation::None, "3", 1},
+        {State::Entry, Operation::Add, "01.2", 1},
+        {State::Entry, Operation::Add, "1e2", 1},
+        {State::Entry, Operation::Add, "1234567890123456", 1},
+        {State::Error, Operation::None, "Error", 1},
+        {State::Value, Operation::None, "1", std::numeric_limits<long double>::infinity()},
+        {State::Entry, static_cast<Operation>(100), "1", 1},
+        {static_cast<State>(100), Operation::None, "1", 1},
+    };
+    for (const auto& snapshot : invalid) {
+        check(!restored.restore(snapshot), "rejects an invalid calculator snapshot");
+    }
+    expect(restored, "invalid restore leaves calculator unchanged", {}, "1");
+    check(restored.snapshot().value == result.value, "invalid restore leaves accumulator unchanged");
+}
+
+void testCompletedCalculation() {
+    Calculator calculator;
+    expect(calculator, "bare entry", {K::Digit2, K::Equals}, "2");
+    check(!calculator.completedCalculation(), "bare entry isn't a calculation");
+    expect(calculator, "cancel pending operator", {K::Add, K::Equals}, "2");
+    check(!calculator.completedCalculation(), "canceled operator isn't a calculation");
+    expect(calculator, "evaluate while chaining", {K::Multiply, K::Digit3, K::Add}, "6");
+    check(calculator.completedCalculation(), "chaining reports completed multiplication");
+    expect(calculator, "add zero to an existing result", {K::Digit0, K::Equals}, "6");
+    check(calculator.completedCalculation(),
+          "a successful binary operation can leave the value unchanged");
+
+    Calculator restored;
+    check(restored.restore(calculator.snapshot()) && !restored.completedCalculation(),
+          "restore does not report a new calculation");
+    expect(calculator, "repeat equals", {K::Equals}, "6");
+    check(!calculator.completedCalculation(), "completion notification applies only to the last press");
+    expect(calculator, "fail while chaining", {K::Divide, K::Digit0, K::Add}, "Error");
+    check(!calculator.completedCalculation(), "failed arithmetic isn't a calculation");
+    expect(calculator, "clear after error", {K::Clear}, "0");
+    check(!calculator.completedCalculation(), "clear isn't a calculation");
+}
+
 class CommaDecimal : public std::numpunct<char> {
     char do_decimal_point() const override { return ','; }
     char do_thousands_sep() const override { return '_'; }
@@ -152,6 +220,8 @@ int main() {
     testEntryEditing();
     testOperationSequencing();
     testClearAndErrors();
+    testSnapshot();
+    testCompletedCalculation();
     testLocaleIndependence();
     if (failures != 0) {
         std::cerr << failures << " calculator check(s) failed\n";
