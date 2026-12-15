@@ -19,12 +19,18 @@ mkdir -m 700 home config cache data state runtime tmp
 
 children=()
 cleanup() {
-    local status=$? i
+    local status=$? i pid log
     trap - EXIT
+    trap '' HUP INT TERM
+    # Stop and reap clients before stopping their providers. In particular,
+    # Xfconf can flush configuration during shutdown; wait for it before the
+    # driver exits and check.sh removes the scratch tree.
     for ((i = ${#children[@]} - 1; i >= 0; --i)); do
-        if [[ -n ${children[i]} ]]; then kill "${children[i]}" 2>/dev/null || true; fi
+        pid=${children[i]}
+        [[ -n $pid ]] || continue
+        kill -TERM "$pid" 2>/dev/null || true  # It may have already exited.
+        wait "$pid" || true  # A nonzero exit is expected after termination.
     done
-    wait || true
     if (( status != 0 )); then
         for log in ./*.log; do
             if [[ -f "$log" ]]; then printf '\n--- %s ---\n' "$log" >&2; tail -25 "$log" >&2; fi
@@ -262,7 +268,32 @@ PY
 
 xfwm_ready() { xprop -root _NET_SUPPORTING_WM_CHECK | grep -Eq 'window id # 0x[1-9a-f]'; }
 
+find_xfconfd() {
+    local service executable
+    if command -v xfconfd; then return; fi
+    # Some distributions install xfconfd in a private libexec directory.
+    # Xfconf's service file names the executable; don't source or eval it.
+    for service in /usr/{local/,}share/dbus-1/services/org.xfce.Xfconf.service; do
+        [[ -r $service ]] || continue
+        executable=$(sed -n 's/^Exec=//p' "$service")
+        if [[ $executable == /* && -x $executable ]]; then
+            printf '%s\n' "$executable"
+            return
+        fi
+    done
+    return 1
+}
+
+xfconfd_ready() {
+    local reply
+    reply=$(dbus-send --bus="$1" --dest=org.freedesktop.DBus --print-reply --reply-timeout=500 \
+        /org/freedesktop/DBus org.freedesktop.DBus.GetConnectionUnixProcessID string:org.xfce.Xfconf 2>/dev/null) &&
+        [[ $reply == *"uint32 $2" ]]
+}
+
 setup_xfwm() {
+    local xfconfd
+    xfconfd=$(find_xfconfd) || fail 'could not find xfconfd; install Xfconf or put xfconfd on PATH'
     start_xserver xephyr Xephyr -screen 1600x650 -dpi 96 -no-host-grab -title QuickCalc-test-Xephyr
     output_width=1600 output_height=650
     output_window=$(DISPLAY="$outer" XAUTHORITY="$outer_auth" xdotool search --onlyvisible --name '^QuickCalc-test-Xephyr$')
@@ -279,9 +310,26 @@ setup_xfwm() {
         $layout == *'RIGHT 800/212x650/172+800+0'* ]] || fail "expected both RandR monitors; got: $layout"
     printf '%s\n' "$layout"
     local bus="unix:path=$XDG_RUNTIME_DIR/xfwm-bus"
-    dbus-daemon --session --nofork --address="$bus" --nopidfile --print-address > xfwm-bus.log 2>&1 &
+    # No service directories: D-Bus activation would make xfconfd an
+    # untracked grandchild that can outlive the bus and still write to scratch.
+    cat > xfwm-bus.conf <<XML
+<busconfig>
+  <type>session</type>
+  <listen>$bus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+XML
+    dbus-daemon --config-file=xfwm-bus.conf --nofork --nopidfile > xfwm-bus.log 2>&1 &
     children+=("$!")
     await 'the private XFWM D-Bus session did not start' test -S "$XDG_RUNTIME_DIR/xfwm-bus"
+    DBUS_SESSION_BUS_ADDRESS="$bus" "$xfconfd" > xfconfd.log 2>&1 &
+    children+=("$!")
+    await 'the launched xfconfd did not own org.xfce.Xfconf on the private bus' xfconfd_ready "$bus" "$!"
     DBUS_SESSION_BUS_ADDRESS="$bus" xfwm4 --compositor=on --vblank=off > xfwm.log 2>&1 &
     children+=("$!")
     await 'XFWM did not claim the compositing manager selection' compositor_owned

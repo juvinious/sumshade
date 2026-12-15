@@ -63,7 +63,7 @@ This mode requires `Xvfb`, `xvfb-run`, `xauth`, `xdotool`, `xclip`, `timeout`, `
 
 ### Opt-in nested desktop checks
 
-Each command builds and runs the production executable (`BUILD_TESTING=OFF`). These checks start their own cookie-authenticated X displays, use a private Wayland socket and separate home, configuration, and state directories, and do not send input to the calling desktop. The configure and build steps each have a 120-second deadline, and the desktop driver has a 75-second deadline. The script stops its servers and attempts scratch-directory cleanup on exit. A missing tool, unsupported fixture, or failed assertion exits nonzero; there are no skipped passes.
+Each command builds and runs the production executable (`BUILD_TESTING=OFF`). These checks start their own cookie-authenticated X displays, use a private Wayland socket and separate home, configuration, and state directories, and do not send input to the calling desktop. The configure and build steps each have a 120-second deadline, and the desktop driver has a 75-second deadline. The driver stops and waits for the processes it launched before `check.sh` removes its scratch directory. A missing tool, unsupported fixture, failed assertion, or scratch-removal error exits nonzero; there are no skipped passes.
 
 ```sh
 ./scripts/check.sh --desktop-x11
@@ -73,7 +73,7 @@ Each command builds and runs the production executable (`BUILD_TESTING=OFF`). Th
 ```
 
 - **All four** need the production build tools, Bash, `Xvfb`, `xauth`, `mcookie`, `xdotool`, `xwininfo`, ImageMagick `import` for X11 RGB capture, `python3`, GNU `timeout`, and `nm`. ImageMagick must allow reading the private Xvfb output window.
-- **`--desktop-x11` and `--no-pkg-config`** additionally need `Xephyr`, XFWM 4 with compositing and Xfconf, `dbus-daemon`, `xrandr` with RandR 1.5 monitor support, `xprop`, `xev`, `stdbuf`, `libX11.so.6`, and Qt's `xcb` plugin. The `--desktop-x11` check additionally needs `xclip`, `pkg-config`, and XCB development files. The fixture requires Qt to recognize both virtual RandR monitors; it fails rather than falling back to a single monitor.
+- **`--desktop-x11` and `--no-pkg-config`** additionally need `Xephyr`, XFWM 4 with compositing and Xfconf, `dbus-daemon`, `dbus-send`, `xrandr` with RandR 1.5 monitor support, `xprop`, `xev`, `stdbuf`, `libX11.so.6`, and Qt's `xcb` plugin. The fixture looks for `xfconfd` on `PATH` or uses the absolute `Exec` path in the installed `org.xfce.Xfconf.service` file under `/usr/local/share` or `/usr/share`. The `--desktop-x11` check additionally needs `xclip`, `pkg-config`, and XCB development files. The fixture requires Qt to recognize both virtual RandR monitors; it fails rather than falling back to a single monitor.
 - **`--desktop-wayland` and `--desktop-xwayland`** need Weston with its X11 backend, Pixman renderer, and desktop shell (tested with Weston 14.0.2). The native Wayland check needs Qt's `wayland` plugin. The XWayland check needs Weston's XWayland module, `Xwayland`, `xprop`, `libX11.so.6`, Qt's `xcb` plugin, `pkg-config`, and XCB development files. It exercises Weston from parent X11 input, not by faking Wayland input or connecting to an existing compositor.
 
 To reproduce just the production build with CMake's pkg-config discovery disabled, use a fresh directory:
@@ -115,6 +115,23 @@ A fresh `["./scripts/check-desktop-local.sh"]` invocation, again without those t
 | `["./scripts/check.sh", "--no-pkg-config"]` | 0 | XFWM/Xephyr with the two-monitor layout above and the compositor selection present. The build without `QUICKCALC_HAVE_XCB` or the direct XCB selection-owner import opened an opaque compact frameless window centered on the right monitor. Both sampled sentinel pixels stayed unchanged, and the window stayed open when the exposed sentinel was clicked. Input and `✕` worked. |
 
 The earlier exploratory Xephyr and Weston probes were used to choose fixtures, not counted as passes. In particular, using Xephyr's two `-screen` arguments with Xinerama exposed two heads but did not make both visible to Qt via RandR; the tracked check instead splits a single composited X root with `xrandr --setmonitor`. The Weston probe showed compact native placement and a different XWayland path; the checks above independently exercised both with the integrated binary. `["./scripts/check.sh", "--x11"]` also exited 0: the core, storage, and offscreen GUI tests passed, as did the bare-Xvfb smoke and session-restart checks. Those checks do not cover compositor behavior.
+
+#### Scratch cleanup follow-up
+
+Traces on `7243c27` showed that the private bus activated `xfconfd`, which wrote under `desktop/config/xfce4/xfconf` and exited after the bus. The driver waited for the bus, not for `xfconfd`, so a pending settings flush could race scratch removal. The historical `Directory not empty` error above did not recur in the traced baseline runs. The fixture now disables bus activation, launches `xfconfd` directly, and waits for XFWM, then Xfconf, then the bus before scratch removal.
+
+On the same Ubuntu release, three fresh `--no-pkg-config` runs were traced with:
+
+```bash
+# $audit is a writable directory for the trace files.
+for i in 1 2 3; do
+    strace -f -tt -s 300 -o "$audit/fixed-$i.trace" \
+        -e trace=execve,exit_group,kill,wait4,mkdir,mkdirat,unlinkat,rename,renameat,renameat2 \
+        ./scripts/check-desktop-local.sh --no-pkg-config
+done
+```
+
+All three wrappers and child checks exited 0. In every trace, Xvfb, Xephyr, both `xev` sentinels, QuickCalc, XFWM, Xfconf, and the private bus had exited and been reaped before scratch removal. None of their PIDs or either scratch directory remained. An interrupted run with a queued private Xfconf write confirmed that `xfconfd` flushed the write during shutdown and was reaped before removal; the check exited 1 with no scratch left. A deliberately unreadable subdirectory caused removal to fail with a diagnostic and exit 1; the test directory was then restored and removed. A fresh `./scripts/check-desktop-local.sh` passed all four modes, and `./scripts/check.sh --x11` passed the core, storage, GUI, smoke, and restart checks.
 
 #### Physical desktop checklist
 
