@@ -30,6 +30,18 @@ void expect(const char* label, std::initializer_list<K> keys,
     expect(calculator, label, keys, expected);
 }
 
+void expectCalculation(Calculator& calculator, const char* label,
+                       std::initializer_list<K> keys, const char* expectedValue,
+                       const char* expectedCalculation) {
+    expect(calculator, label, keys, expectedValue);
+    const auto shown = calculator.calculationDisplay();
+    if (shown != expectedCalculation) {
+        ++failures;
+        std::cerr << label << ": expected calculation '" << expectedCalculation
+                  << "', got '" << shown << "'\n";
+    }
+}
+
 void testArithmetic() {
     expect("initial display", {}, "0");
     expect("integer addition", {K::Digit1, K::Digit2, K::Add, K::Digit8, K::Equals},
@@ -106,11 +118,11 @@ void testOperationSequencing() {
 
 void testClearAndErrors() {
     Calculator calculator;
-    expect(calculator, "clear discards both operands and the operator",
-           {K::Digit8, K::Multiply, K::Digit9, K::Decimal, K::Clear}, "0");
+    expectCalculation(calculator, "clear discards both operands and the operator",
+                      {K::Digit8, K::Multiply, K::Digit9, K::Decimal, K::Clear}, "0", "0");
     expect(calculator, "equals after clear uses only new entry", {K::Digit4, K::Equals}, "4");
-    expect(calculator, "division by decimal zero",
-           {K::Divide, K::Digit0, K::Decimal, K::Digit0, K::Equals}, "Error");
+    expectCalculation(calculator, "division by decimal zero",
+                      {K::Divide, K::Digit0, K::Decimal, K::Digit0, K::Equals}, "Error", "Error");
     expect(calculator, "error persists until clear", {K::Backspace, K::Digit3, K::Add}, "Error");
     expect(calculator, "clear recovers from division by zero", {K::Clear}, "0");
     expect(calculator, "fresh calculation after recovery",
@@ -137,29 +149,73 @@ void check(bool condition, const char* label) {
     }
 }
 
+void testCalculationDisplay() {
+    Calculator calculator;
+    expectCalculation(calculator, "initial value", {}, "0", "0");
+    expectCalculation(calculator, "typing the left operand", {K::Digit2}, "2", "2");
+    expectCalculation(calculator, "addition awaiting an operand", {K::Add}, "2", "2+");
+    check(!calculator.completedCalculation(), "displaying a pending operator isn't completion");
+    expectCalculation(calculator, "typing the right operand", {K::Digit3}, "3", "2+3");
+    expectCalculation(calculator, "trailing decimal in the right operand", {K::Decimal},
+                      "3.", "2+3.");
+    expectCalculation(calculator, "trailing zero in the right operand", {K::Digit0},
+                      "3.0", "2+3.0");
+    expectCalculation(calculator, "backspace the trailing zero", {K::Backspace}, "3.", "2+3.");
+    expectCalculation(calculator, "backspace the decimal", {K::Backspace}, "3", "2+3");
+    expectCalculation(calculator, "backspace the last digit", {K::Backspace}, "0", "2+0");
+    expectCalculation(calculator, "chaining uses the intermediate result",
+                      {K::Digit3, K::Multiply}, "5", "5*");
+    check(calculator.completedCalculation(), "displaying a chain preserves completion");
+    expectCalculation(calculator, "typing after chaining", {K::Digit4}, "4", "5*4");
+    expectCalculation(calculator, "equals shows the left-to-right result", {K::Equals},
+                      "20", "20");
+    check(calculator.completedCalculation(), "displaying a result preserves completion");
+    expectCalculation(calculator, "division awaiting an operand", {K::Divide}, "20", "20/");
+    expectCalculation(calculator, "backspace while awaiting an operand", {K::Backspace},
+                      "20", "20/");
+    expectCalculation(calculator, "replace division with subtraction", {K::Subtract},
+                      "20", "20-");
+    expectCalculation(calculator, "equals cancels an operator without a right operand",
+                      {K::Equals}, "20", "20");
+}
+
 void testSnapshot() {
     using State = Calculator::State;
     using Operation = Calculator::Operation;
 
     Calculator calculator;
-    expect(calculator, "unfinished calculation before snapshot",
-           {K::Digit1, K::Divide, K::Digit3, K::Equals, K::Multiply, K::Digit3, K::Decimal},
-           "3.");
-    const auto unfinished = calculator.snapshot();
-    check(unfinished.state == State::Entry && unfinished.pending == Operation::Multiply,
-          "snapshot captures entry state and pending operator");
+    expect(calculator, "pending multiplication before snapshot",
+           {K::Digit1, K::Divide, K::Digit3, K::Equals, K::Multiply}, "0.333333333333333");
+    const auto awaiting = calculator.snapshot();
+    check(awaiting.state == State::AwaitingOperand && awaiting.pending == Operation::Multiply &&
+              awaiting.display == "0.333333333333333",
+          "awaiting snapshot stores the left value and pending operator separately");
+
+    Calculator resumed;
+    check(resumed.restore(awaiting), "valid awaiting snapshot restores");
+    expectCalculation(resumed, "restores a pending operator without a right operand", {},
+                      "0.333333333333333", "0.333333333333333*");
+    expectCalculation(resumed, "entry continues after restoring the pending operator",
+                      {K::Digit3, K::Decimal}, "3.", "0.333333333333333*3.");
+    const auto unfinished = resumed.snapshot();
+    check(unfinished.state == State::Entry && unfinished.pending == Operation::Multiply &&
+              unfinished.display == "3.",
+          "entry snapshot stores the right entry and pending operator separately");
 
     Calculator restored;
     check(restored.restore(unfinished), "valid unfinished snapshot restores");
-    expect(restored, "restores trailing decimal", {}, "3.");
-    expect(restored, "restores the unrounded accumulator and pending operation", {K::Equals},
-           "1");
+    expectCalculation(restored, "restores the operation with its trailing decimal", {},
+                      "3.", "0.333333333333333*3.");
+    expectCalculation(restored, "restores the unrounded accumulator and pending operation",
+                      {K::Equals}, "1", "1");
 
     const auto result = restored.snapshot();
     const Calculator::Snapshot invalid[] = {
         {State::Value, Operation::Add, "1", 1},
         {State::AwaitingOperand, Operation::None, "1", 1},
+        {State::AwaitingOperand, Operation::Add, "1+", 1},
         {State::Value, Operation::None, "3", 1},
+        {State::Entry, Operation::Add, "1+2", 1},
         {State::Entry, Operation::Add, "01.2", 1},
         {State::Entry, Operation::Add, "1e2", 1},
         {State::Entry, Operation::Add, "1234567890123456", 1},
@@ -220,6 +276,7 @@ int main() {
     testEntryEditing();
     testOperationSequencing();
     testClearAndErrors();
+    testCalculationDisplay();
     testSnapshot();
     testCompletedCalculation();
     testLocaleIndependence();
