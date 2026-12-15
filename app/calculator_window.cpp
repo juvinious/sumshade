@@ -1,18 +1,26 @@
 #include "calculator_window.hpp"
+#include "presentation/x11_overlay.hpp"
 
 #include <QApplication>
 #include <QCursor>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QPushButton>
 #include <QScreen>
 #include <QSizePolicy>
 #include <QStyle>
+#include <QSurfaceFormat>
 #include <QVariant>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <optional>
+#include <utility>
 
 namespace {
 
@@ -56,6 +64,7 @@ constexpr ButtonSpec buttons[] = {
 
 constexpr auto calculatorStyleSheet = R"(
     QWidget#calculator { background: #22232d; }
+    QLabel#cardTitle { color: #e9dcff; font-weight: 600; }
     QLineEdit#display {
         background: #151620;
         color: #faf8ff;
@@ -128,16 +137,44 @@ std::optional<Key> translatedKey(const QKeyEvent& event)
 
 }  // namespace
 
-CalculatorWindow::CalculatorWindow() : display_(new QLineEdit(this))
+CalculatorWindow::CalculatorWindow(calc::Calculator* calculator,
+                                   std::function<void(calc::Key)> afterKey)
+    : QWidget(nullptr, Qt::Window | Qt::FramelessWindowHint),
+      calculator_(calculator ? calculator : &internalCalculator_),
+      afterKey_(std::move(afterKey)),
+      card_(new QWidget(this)),
+      display_(new QLineEdit(card_))
 {
-    setObjectName(QStringLiteral("calculator"));
-    setAttribute(Qt::WA_StyledBackground);
     setWindowTitle(QStringLiteral("QuickCalc"));
 
-    auto* outer = new QVBoxLayout(this);
+    // One managed window: the calculator is opaque and the area outside it
+    // is the backdrop. Neither part can outlive or stack apart from the other.
+    card_->setObjectName(QStringLiteral("calculator"));
+    card_->setAttribute(Qt::WA_StyledBackground);
+    auto* frame = new QVBoxLayout(this);
+    frame->setContentsMargins(0, 0, 0, 0);
+    frame->addWidget(card_, 0, Qt::AlignCenter);
+
+    auto* outer = new QVBoxLayout(card_);
     outer->setContentsMargins(14, 14, 14, 14);
-    outer->setSpacing(12);
+    outer->setSpacing(0);
     outer->setSizeConstraint(QLayout::SetFixedSize);
+
+    auto* header = new QHBoxLayout;
+    auto* title = new QLabel(windowTitle(), card_);
+    title->setObjectName(QStringLiteral("cardTitle"));
+    header->addWidget(title);
+    header->addStretch();
+    auto* closeButton = new QPushButton(QStringLiteral("✕"), card_);
+    closeButton->setObjectName(QStringLiteral("closeButton"));
+    closeButton->setAccessibleName(tr("Close QuickCalc"));
+    closeButton->setToolTip(closeButton->accessibleName());
+    closeButton->setFixedSize(24, 24);
+    closeButton->setFocusPolicy(Qt::StrongFocus);
+    header->addWidget(closeButton);
+    connect(closeButton, &QPushButton::clicked, this, &QWidget::close);
+    outer->addLayout(header);
+    outer->addSpacing(4);
 
     display_->setObjectName(QStringLiteral("display"));
     display_->setAccessibleName(tr("Calculator display"));
@@ -149,11 +186,12 @@ CalculatorWindow::CalculatorWindow() : display_(new QLineEdit(this))
     display_->setTextMargins(12, 0, 12, 0);
     outer->addWidget(display_);
 
+    outer->addSpacing(12);
     auto* keypad = new QGridLayout;
     keypad->setSpacing(cellGap);
     outer->addLayout(keypad);
     for (const auto& spec : buttons) {
-        auto* button = new QPushButton(QString::fromUtf8(spec.label), this);
+        auto* button = new QPushButton(QString::fromUtf8(spec.label), card_);
         button->setProperty("kind", QString::fromLatin1(spec.kind));
         if (spec.accessibleName) {
             button->setAccessibleName(QString::fromLatin1(spec.accessibleName));
@@ -171,23 +209,114 @@ CalculatorWindow::CalculatorWindow() : display_(new QLineEdit(this))
     qApp->installEventFilter(this);
 }
 
-void CalculatorWindow::showAtStartup()
+void CalculatorWindow::showAtStartup(bool allowOverlay)
 {
+    if (isVisible()) {
+        return;
+    }
     ensurePolished();
-    layout()->activate();
-    adjustSize();
+    card_->layout()->activate();
+    const auto cardSize = card_->size();
+
+    QScreen* screen = nullptr;
     if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
-        auto* screen = QGuiApplication::screenAt(QCursor::pos());
+        screen = QGuiApplication::screenAt(QCursor::pos());
         if (!screen) {
             screen = QGuiApplication::primaryScreen();
         }
-        if (screen) {
-            const auto centered = QStyle::alignedRect(Qt::LeftToRight, Qt::AlignCenter, size(),
-                                                      screen->availableGeometry());
-            move(centered.topLeft());
+    }
+    backdropPresses_ = {};
+    if (screen && allowOverlay && presentation::canCheckX11Overlay()) {
+        const auto bounds = screen->geometry();
+        if (bounds.width() >= cardSize.width() && bounds.height() >= cardSize.height()) {
+            prepareOverlay(bounds, screen);
+            // Check the unmapped window: never show a screen-sized opaque substitute.
+            create();
+            const auto* surface = windowHandle();
+            if (surface && surface->format().alphaBufferSize() > 0 &&
+                presentation::hasX11Compositing(internalWinId())) {
+                show();
+                return;
+            }
         }
     }
+
+    if (overlay_) {
+        destroy();
+        overlay_ = false;
+        setWindowFlag(Qt::WindowStaysOnTopHint, false);
+        setAttribute(Qt::WA_TranslucentBackground, false);
+        setAttribute(Qt::WA_NoSystemBackground, false);
+    }
+    setFixedSize(cardSize);
+    if (screen) {
+        setScreen(screen);
+        const auto centered = QStyle::alignedRect(Qt::LeftToRight, Qt::AlignCenter, size(),
+                                                  screen->availableGeometry());
+        move(centered.topLeft());
+    }
+    // In particular, do not ask for global placement or clicks on native Wayland.
     show();
+}
+
+void CalculatorWindow::prepareOverlay(const QRect& bounds, QScreen* screen)
+{
+    // A native window's alpha visual must be chosen before it is created.
+    if (!overlay_) {
+        destroy();
+        overlay_ = true;
+        setAttribute(Qt::WA_TranslucentBackground);
+        setWindowFlag(Qt::WindowStaysOnTopHint);
+        setMinimumSize(0, 0);
+        setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+    }
+    if (screen) {
+        setScreen(screen);
+    }
+    setGeometry(bounds);
+}
+
+void CalculatorWindow::paintEvent(QPaintEvent* event)
+{
+    if (!overlay_) {
+        QWidget::paintEvent(event);
+        return;
+    }
+    QPainter painter(this);
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    painter.fillRect(rect(), QColor(0, 0, 0, 150));
+}
+
+bool CalculatorWindow::isBackdrop(const QMouseEvent& event) const
+{
+    return overlay_ && !card_->geometry().contains(event.position().toPoint());
+}
+
+void CalculatorWindow::mousePressEvent(QMouseEvent* event)
+{
+    const bool onBackdrop = isBackdrop(*event);
+    backdropPresses_.setFlag(event->button(), onBackdrop);
+    if (onBackdrop) {
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void CalculatorWindow::mouseReleaseEvent(QMouseEvent* event)
+{
+    const bool beganOnBackdrop = backdropPresses_.testFlag(event->button());
+    backdropPresses_.setFlag(event->button(), false);
+    const bool onBackdrop = isBackdrop(*event);
+    if (beganOnBackdrop || onBackdrop) {
+        event->accept();
+        // Keep the window in place for the complete click, without replaying it.
+        if (beganOnBackdrop && onBackdrop) {
+            close();
+        }
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
 }
 
 bool CalculatorWindow::eventFilter(QObject* object, QEvent* event)
@@ -224,11 +353,14 @@ bool CalculatorWindow::eventFilter(QObject* object, QEvent* event)
 
 void CalculatorWindow::applyKey(Key key)
 {
-    calculator_.press(key);
+    calculator_->press(key);
     updateDisplay();
+    if (afterKey_) {
+        afterKey_(key);
+    }
 }
 
 void CalculatorWindow::updateDisplay()
 {
-    display_->setText(QString::fromStdString(calculator_.display()));
+    display_->setText(QString::fromStdString(calculator_->display()));
 }
