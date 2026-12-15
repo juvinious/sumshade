@@ -1,6 +1,7 @@
 #include "app/calculator_window.hpp"
 
 #include <QClipboard>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QtTest>
@@ -39,6 +40,7 @@ class CalculatorWindowTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void showsSumshadeName();
     void arithmetic_data();
     void arithmetic();
     void editingAndDismissalWhileButtonFocused();
@@ -49,6 +51,17 @@ private slots:
     void overlayDismissal_data();
     void overlayDismissal();
 };
+
+void CalculatorWindowTest::showsSumshadeName()
+{
+    CalculatorWindow window;
+    window.showAtStartup();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCOMPARE(window.windowTitle(), QStringLiteral("Sumshade"));
+    auto* title = window.findChild<QLabel*>(QStringLiteral("cardTitle"));
+    QVERIFY(title && title->isVisible());
+    QCOMPARE(title->text(), window.windowTitle());
+}
 
 void CalculatorWindowTest::arithmetic_data()
 {

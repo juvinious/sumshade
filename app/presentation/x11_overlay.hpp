@@ -4,7 +4,7 @@
 
 namespace presentation {
 
-#ifdef QUICKCALC_HAVE_XCB
+#ifdef SUMSHADE_HAVE_XCB
 bool canCheckX11Overlay();
 bool hasX11Compositing(WId window);
 #else

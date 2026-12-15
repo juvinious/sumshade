@@ -21,7 +21,7 @@ if "$x11"; then
             exit 1
         fi
     done
-    # Use a single-config generator for the documented build/quickcalc layout.
+    # Use a single-config generator for the documented build/sumshade layout.
     if command -v make >/dev/null; then
         production_generator='Unix Makefiles'
     elif command -v ninja >/dev/null; then
@@ -72,19 +72,19 @@ if [[ -n "$desktop" ]]; then
     production_build="$scratch/build"
     timeout --kill-after=5s 120s cmake -S "$root" -B "$production_build" -G "$production_generator" "${configure[@]}"
     timeout --kill-after=5s 120s cmake --build "$production_build"
-    app="$production_build/quickcalc"
+    app="$production_build/sumshade"
     nm -D --undefined-only "$app" > "$scratch/symbols"
     overlay_import=' U xcb_get_selection_owner(@.*)?$'
     case "$desktop" in
         --no-pkg-config)
             grep -Eq '^CMAKE_DISABLE_FIND_PACKAGE_PkgConfig:(BOOL|UNINITIALIZED)=TRUE$' "$production_build/CMakeCache.txt"
             [[ -s "$production_build/compile_commands.json" ]]
-            if grep -q -- '-DQUICKCALC_HAVE_XCB' "$production_build/compile_commands.json" ||
+            if grep -q -- '-DSUMSHADE_HAVE_XCB' "$production_build/compile_commands.json" ||
                 grep -Eq "$overlay_import" "$scratch/symbols"; then
                 printf 'Unexpected XCB overlay implementation in the no-pkg-config executable.\n' >&2
                 exit 1
             fi
-            printf 'Production-only build with FindPkgConfig disabled: no QUICKCALC_HAVE_XCB or direct XCB selection-owner import.\n'
+            printf 'Production-only build with FindPkgConfig disabled: no SUMSHADE_HAVE_XCB or direct XCB selection-owner import.\n'
             ;;
         --desktop-x11|--desktop-xwayland)
             if ! grep -Eq "$overlay_import" "$scratch/symbols"; then
@@ -96,7 +96,7 @@ if [[ -n "$desktop" ]]; then
     # Do not inherit the calling desktop's display sockets, authorization, bus,
     # Qt overrides, or session manager. Weston overrides permit local test installs.
     run_env=("PATH=$PATH" LC_ALL=C.UTF-8)
-    for var in LD_LIBRARY_PATH WESTON_MODULE_MAP WESTON_DATA_DIR QUICKCALC_WESTON_LIBEXEC; do
+    for var in LD_LIBRARY_PATH WESTON_MODULE_MAP WESTON_DATA_DIR SUMSHADE_WESTON_LIBEXEC; do
         if [[ -v "$var" ]]; then run_env+=("$var=${!var}"); fi
     done
     env -i "${run_env[@]}" timeout --kill-after=5s 75s bash "$root/tests/gui/desktop_presentation.sh" "$desktop" "$scratch" "$app" &
@@ -124,7 +124,7 @@ if "$x11"; then
     production_build="$scratch/build"
     cmake -S "$root" -B "$production_build" -G "$production_generator" -DBUILD_TESTING=OFF
     cmake --build "$production_build"
-    app="$production_build/quickcalc"
+    app="$production_build/sumshade"
     if [[ ! -x "$app" ]]; then
         printf 'X11 checks could not find the built executable: %s\n' "$app" >&2
         exit 1

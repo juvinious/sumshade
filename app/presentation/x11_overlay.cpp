@@ -1,6 +1,6 @@
 #include "x11_overlay.hpp"
 
-#ifdef QUICKCALC_HAVE_XCB
+#ifdef SUMSHADE_HAVE_XCB
 #include <QByteArray>
 #include <QGuiApplication>
 

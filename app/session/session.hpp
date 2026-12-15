@@ -4,7 +4,7 @@
 
 #include "core/calculator.hpp"
 
-namespace quickcalc {
+namespace sumshade {
 
 class Session {
 public:
@@ -32,4 +32,4 @@ private:
     QStringList recentResults_;
 };
 
-} // namespace quickcalc
+} // namespace sumshade

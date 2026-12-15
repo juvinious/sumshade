@@ -13,7 +13,7 @@
 
 namespace {
 
-using quickcalc::Session;
+using sumshade::Session;
 using K = calc::Key;
 
 QString sessionFile(const QString& directory) {
@@ -171,7 +171,7 @@ void SessionTest::clearSavesImmediately() {
 void SessionTest::missingSession() {
     const QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    const auto stateDirectory = QDir(directory.path()).filePath(QStringLiteral("new/quickcalc"));
+    const auto stateDirectory = QDir(directory.path()).filePath(QStringLiteral("new/nested"));
     Session session(stateDirectory);
     QVERIFY(!session.load());
     QCOMPARE(session.calculator().display(), "0");

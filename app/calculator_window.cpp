@@ -144,7 +144,7 @@ CalculatorWindow::CalculatorWindow(calc::Calculator* calculator,
       card_(new QWidget(this)),
       display_(new QLineEdit(card_))
 {
-    setWindowTitle(QStringLiteral("QuickCalc"));
+    setWindowTitle(QStringLiteral("Sumshade"));
 
     // One managed window: the calculator is opaque and the area outside it
     // is the backdrop. Neither part can outlive or stack apart from the other.

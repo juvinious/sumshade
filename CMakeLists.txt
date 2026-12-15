@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(QuickCalc VERSION 1.0 LANGUAGES CXX)
+project(Sumshade VERSION 1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,13 +27,13 @@ find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
     pkg_check_modules(XCB QUIET IMPORTED_TARGET xcb)
     if(TARGET PkgConfig::XCB)
-        target_compile_definitions(calculator_widgets PRIVATE QUICKCALC_HAVE_XCB)
+        target_compile_definitions(calculator_widgets PRIVATE SUMSHADE_HAVE_XCB)
         target_link_libraries(calculator_widgets PRIVATE PkgConfig::XCB)
     endif()
 endif()
 
-add_executable(quickcalc app/main.cpp)
-target_link_libraries(quickcalc PRIVATE calculator_widgets calculator_session)
+add_executable(sumshade app/main.cpp)
+target_link_libraries(sumshade PRIVATE calculator_widgets calculator_session)
 
 include(CTest)
 if(BUILD_TESTING)

@@ -19,7 +19,7 @@ init_x11() {
     test_name=$1
     app=$2
     app_pid=''
-    scratch=$(mktemp -d "${TMPDIR:-/tmp}/quickcalc-x11.XXXXXX")
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/sumshade-x11.XXXXXX")
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
 
@@ -40,14 +40,14 @@ start_app() {
     app_pid=$!
     window=''
     for ((i = 0; i < 50; ++i)); do
-        if window=$(xdotool search --all --onlyvisible --pid "$app_pid" --name '^QuickCalc$' 2>/dev/null) &&
+        if window=$(xdotool search --all --onlyvisible --pid "$app_pid" --name '^Sumshade$' 2>/dev/null) &&
             [[ "$window" =~ ^[0-9]+$ ]]; then
             break
         fi
         kill -0 "$app_pid" 2>/dev/null || fail 'app exited before showing a window (check the Qt xcb plugin)'
         sleep 0.1
     done
-    [[ "$window" =~ ^[0-9]+$ ]] || fail 'expected one visible QuickCalc window for the launched process'
+    [[ "$window" =~ ^[0-9]+$ ]] || fail 'expected one visible Sumshade window for the launched process'
 
     geometry=$(xdotool getwindowgeometry --shell "$window")
     x='' y='' width='' height=''
@@ -112,7 +112,7 @@ wait_for_exit() {
 }
 
 run_smoke() {
-    init_x11 'X11 smoke' "${1:?expected a path to quickcalc}"
+    init_x11 'X11 smoke' "${1:?expected a path to sumshade}"
     start_app "$scratch/state"
 
     # No panels/WM on the private server: available geometry is the entire root screen.
