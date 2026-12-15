@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "calculator": {
+    "state": "awaiting-operand",
+    "pending": "multiply",
+    "display": "12.5",
+    "value": "12.5"
+  },
+  "recentResults": ["-4", "12.5"]
+}
