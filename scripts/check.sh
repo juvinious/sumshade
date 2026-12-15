@@ -19,30 +19,39 @@ if "$x11"; then
             exit 1
         fi
     done
+    # Use a single-config generator for the documented build/quickcalc layout.
+    if command -v make >/dev/null; then
+        production_generator='Unix Makefiles'
+    elif command -v ninja >/dev/null; then
+        production_generator=Ninja
+    else
+        printf 'X11 smoke requires Make or Ninja for the production build.\n' >&2
+        exit 1
+    fi
 fi
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-build=$(mktemp -d "$root/.check-build.XXXXXX")
-trap 'rm -rf -- "$build"' EXIT
+scratch=$(mktemp -d "$root/.check-build.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
 
-cmake -S "$root" -B "$build" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug
-cmake --build "$build" --config Debug
-ctest --test-dir "$build" -C Debug --output-on-failure --no-tests=error -R '^core\.calculator$'
-ctest --test-dir "$build" -C Debug --output-on-failure --no-tests=error -R '^gui\.calculator_window$'
+test_build="$scratch/tests"
+cmake -S "$root" -B "$test_build" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug
+cmake --build "$test_build" --config Debug
+ctest --test-dir "$test_build" -C Debug --output-on-failure --no-tests=error -R '^core\.calculator$'
+ctest --test-dir "$test_build" -C Debug --output-on-failure --no-tests=error -R '^gui\.calculator_window$'
 
 if "$x11"; then
-    app="$build/quickcalc"
-    if [[ -x "$build/Debug/quickcalc" ]]; then
-        app="$build/Debug/quickcalc"
-    fi
+    production_build="$scratch/build"
+    cmake -S "$root" -B "$production_build" -G "$production_generator" -DBUILD_TESTING=OFF
+    cmake --build "$production_build"
+    app="$production_build/quickcalc"
     if [[ ! -x "$app" ]]; then
         printf 'X11 smoke could not find the built executable: %s\n' "$app" >&2
         exit 1
     fi
-    mkdir "$build/runtime"
-    chmod 700 "$build/runtime"
+    mkdir -m 700 "$scratch/runtime"
     # Run the internal driver on a private X server without a window manager or panels.
-    XDG_RUNTIME_DIR="$build/runtime" TMPDIR="$build" xvfb-run -a \
+    XDG_RUNTIME_DIR="$scratch/runtime" TMPDIR="$scratch" xvfb-run -a \
         -e /dev/stderr -s '-screen 0 1024x768x24 -dpi 96 -nolisten tcp' \
         timeout 45s bash "$root/tests/gui/x11_smoke.sh" "$app"
 fi
