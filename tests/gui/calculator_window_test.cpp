@@ -1,8 +1,11 @@
 #include "app/calculator_window.hpp"
 
+#include <QClipboard>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QtTest>
+
+#include <utility>
 
 namespace {
 
@@ -40,6 +43,10 @@ private slots:
     void arithmetic();
     void editingAndDismissalWhileButtonFocused();
     void divideByZeroAndRecover();
+    void loadedCalculatorAndPressCallback();
+    void framelessCloseControl();
+    void overlayDismissal_data();
+    void overlayDismissal();
 };
 
 void CalculatorWindowTest::arithmetic_data()
@@ -136,6 +143,143 @@ void CalculatorWindowTest::divideByZeroAndRecover()
     QTest::keyClicks(display, QStringLiteral("1+2"));
     QTest::keyClick(display, Qt::Key_Return);
     QCOMPARE(display->text(), QStringLiteral("3"));
+}
+
+void CalculatorWindowTest::loadedCalculatorAndPressCallback()
+{
+    using calc::Key;
+    calc::Calculator calculator;
+    calculator.press(Key::Digit7);
+    calculator.press(Key::Add);
+    QList<std::pair<Key, QString>> presses;
+    CalculatorWindow window(&calculator, [&](Key key) {
+        presses.append({key, QString::fromStdString(calculator.display())});
+    });
+    auto* display = window.findChild<QLineEdit*>(QStringLiteral("display"));
+    auto* equals = findButton(window, QStringLiteral("="));
+    auto* clear = findButton(window, QStringLiteral("AC"));
+    QVERIFY(display);
+    QVERIFY(equals);
+    QVERIFY(clear);
+    QCOMPARE(display->text(), QStringLiteral("7"));
+    QVERIFY(presses.isEmpty());
+    window.showAtStartup(false);
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(presses.isEmpty());
+    QCOMPARE(window.focusWidget(), static_cast<QWidget*>(display));
+
+    QTest::keyClick(display, Qt::Key_8);
+    QTest::mouseClick(equals, Qt::LeftButton);
+    QCOMPARE(display->text(), QStringLiteral("15"));
+    display->setFocus();
+    QTest::keyClick(display, Qt::Key_A, Qt::ControlModifier);
+    QTest::keyClick(display, Qt::Key_C, Qt::ControlModifier);
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("15"));
+    QCOMPARE(display->text(), QStringLiteral("15"));
+
+    QTest::mouseClick(clear, Qt::LeftButton);
+    QTest::keyClick(clear, Qt::Key_Delete);
+    QCOMPARE(display->text(), QStringLiteral("0"));
+    QTest::keyClick(clear, Qt::Key_Escape);
+    QVERIFY(!window.isVisible());
+    const QList<std::pair<Key, QString>> expected = {
+        {Key::Digit8, QStringLiteral("8")}, {Key::Equals, QStringLiteral("15")},
+        {Key::Clear, QStringLiteral("0")}, {Key::Clear, QStringLiteral("0")},
+    };
+    QCOMPARE(presses, expected);
+}
+
+void CalculatorWindowTest::framelessCloseControl()
+{
+    int presses = 0;
+    CalculatorWindow window(nullptr, [&](calc::Key) { ++presses; });
+    window.showAtStartup(false);
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(window.windowFlags().testFlag(Qt::FramelessWindowHint));
+    QVERIFY(!window.testAttribute(Qt::WA_TranslucentBackground));
+    auto* card = window.findChild<QWidget*>(QStringLiteral("calculator"));
+    auto* close = window.findChild<QPushButton*>(QStringLiteral("closeButton"));
+    QVERIFY(card);
+    QVERIFY(close && close->isVisible() && !close->accessibleName().isEmpty());
+    QCOMPARE(card->geometry(), window.rect());
+
+    // A regular, reachable button; Enter remains the calculator's Equals key.
+    QTest::keyClick(window.focusWidget(), Qt::Key_Tab);
+    QCOMPARE(window.focusWidget(), static_cast<QWidget*>(close));
+    QTest::keyClick(close, Qt::Key_Space);
+    QVERIFY(!window.isVisible());
+    QCOMPARE(presses, 0);
+}
+
+void CalculatorWindowTest::overlayDismissal_data()
+{
+    QTest::addColumn<QString>("action");
+    QTest::newRow("escape") << QStringLiteral("escape");
+    QTest::newRow("close-button") << QStringLiteral("close-button");
+    QTest::newRow("backdrop") << QStringLiteral("backdrop");
+}
+
+void CalculatorWindowTest::overlayDismissal()
+{
+    QFETCH(QString, action);
+    QList<calc::Key> presses;
+    CalculatorWindow window(nullptr, [&](calc::Key key) { presses.append(key); });
+    // Exercise widget layout, painting and Qt input delivery offscreen. This
+    // does not select the production overlay or verify compositor behavior.
+    const QRect bounds(0, 0, 640, 480);
+    window.prepareOverlay(bounds, nullptr);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCOMPARE(window.size(), bounds.size());
+    QVERIFY(window.windowFlags().testFlag(Qt::FramelessWindowHint));
+    QVERIFY(window.windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+
+    auto* card = window.findChild<QWidget*>(QStringLiteral("calculator"));
+    auto* close = window.findChild<QPushButton*>(QStringLiteral("closeButton"));
+    auto* display = window.findChild<QLineEdit*>(QStringLiteral("display"));
+    auto* seven = findButton(window, QStringLiteral("7"));
+    QVERIFY(card && close && display && seven);
+    const auto centerOffset = card->geometry().center() - window.rect().center();
+    QVERIFY(qAbs(centerOffset.x()) <= 1 && qAbs(centerOffset.y()) <= 1);
+    const QPoint backdrop(4, 4);
+    QVERIFY(!card->geometry().contains(backdrop));
+    const auto snapshot = window.grab();
+    const auto image = snapshot.toImage();
+    const auto alphaAt = [&](QPoint pos) {
+        return image.pixelColor(pos * snapshot.devicePixelRatio()).alpha();
+    };
+    QVERIFY(alphaAt(backdrop) > 0 && alphaAt(backdrop) < 255);
+    QCOMPARE(alphaAt(card->geometry().center()), 255);
+
+    auto* surface = window.windowHandle();
+    const auto sevenPosition = seven->mapTo(&window, seven->rect().center());
+    QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, sevenPosition);
+    QCOMPARE(display->text(), QStringLiteral("7"));
+    QCOMPARE(window.focusWidget(), static_cast<QWidget*>(seven));
+    // Ignored clicks in blank card padding must not bubble into dismissal.
+    QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier,
+                      card->geometry().topLeft() + QPoint(5, 5));
+    QVERIFY(window.isVisible());
+
+    if (action == QStringLiteral("escape")) {
+        QTest::keyClick(surface, Qt::Key_Escape);
+    } else if (action == QStringLiteral("close-button")) {
+        QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier,
+                          close->mapTo(&window, close->rect().center()));
+    } else {
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, backdrop);
+        QVERIFY(window.isVisible());
+        QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, sevenPosition);
+        QVERIFY(window.isVisible());
+        QCOMPARE(display->text(), QStringLiteral("7"));
+
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, backdrop);
+        QVERIFY(window.isVisible());
+        QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, backdrop);
+    }
+    QVERIFY(!window.isVisible());
+    QVERIFY(!card->isVisible());
+    QCOMPARE(presses, QList<calc::Key>{calc::Key::Digit7});
 }
 
 QTEST_MAIN(CalculatorWindowTest)
