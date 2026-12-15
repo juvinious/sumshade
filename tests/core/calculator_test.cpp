@@ -1,0 +1,161 @@
+#include "calculator.hpp"
+
+#include <initializer_list>
+#include <iostream>
+#include <limits>
+#include <locale>
+
+namespace {
+
+using calc::Calculator;
+using K = calc::Key;
+
+int failures = 0;
+
+void expect(Calculator& calculator, const char* label,
+            std::initializer_list<K> keys, const char* expected) {
+    for (const auto key : keys) {
+        calculator.press(key);
+    }
+    if (calculator.display() != expected) {
+        ++failures;
+        std::cerr << label << ": expected '" << expected << "', got '"
+                  << calculator.display() << "'\n";
+    }
+}
+
+void expect(const char* label, std::initializer_list<K> keys,
+            const char* expected) {
+    Calculator calculator;
+    expect(calculator, label, keys, expected);
+}
+
+void testArithmetic() {
+    expect("initial display", {}, "0");
+    expect("integer addition", {K::Digit1, K::Digit2, K::Add, K::Digit8, K::Equals},
+           "20");
+    expect("integer subtraction", {K::Digit3, K::Subtract, K::Digit9, K::Equals},
+           "-6");
+    expect("integer multiplication", {K::Digit7, K::Multiply, K::Digit6, K::Equals},
+           "42");
+    expect("integer division", {K::Digit8, K::Divide, K::Digit2, K::Equals}, "4");
+    expect("fraction from integers", {K::Digit5, K::Divide, K::Digit2, K::Equals},
+           "2.5");
+
+    expect("decimal addition", {K::Decimal, K::Digit1, K::Add,
+                                K::Decimal, K::Digit2, K::Equals}, "0.3");
+    expect("decimal subtraction", {K::Digit5, K::Decimal, K::Digit2, K::Digit5,
+                                   K::Subtract, K::Digit1, K::Decimal, K::Digit5,
+                                   K::Equals}, "3.75");
+    expect("decimal multiplication", {K::Digit1, K::Decimal, K::Digit2, K::Multiply,
+                                      K::Decimal, K::Digit5, K::Equals}, "0.6");
+    expect("decimal division", {K::Digit7, K::Decimal, K::Digit5, K::Divide,
+                                K::Decimal, K::Digit2, K::Digit5, K::Equals}, "30");
+    expect("negative zero display", {K::Subtract, K::Digit1, K::Multiply,
+                                     K::Digit0, K::Equals}, "0");
+}
+
+void testEntryEditing() {
+    Calculator calculator;
+    expect(calculator, "leading zeroes", {K::Digit0, K::Digit0, K::Digit4}, "4");
+    expect(calculator, "trailing decimal point", {K::Decimal}, "4.");
+    expect(calculator, "duplicate decimal point", {K::Digit2, K::Decimal, K::Digit5},
+           "4.25");
+    expect(calculator, "backspace removes digits", {K::Backspace, K::Backspace}, "4.");
+    expect(calculator, "backspace removes decimal point", {K::Backspace}, "4");
+    expect(calculator, "backspace removes final digit", {K::Backspace}, "0");
+    expect(calculator, "backspace on zero", {K::Backspace}, "0");
+    expect(calculator, "decimal can be entered again", {K::Decimal, K::Digit3}, "0.3");
+    expect(calculator, "edit right-hand entry", {K::Add, K::Digit5, K::Backspace,
+                                                K::Decimal, K::Digit4, K::Equals},
+           "0.7");
+    expect("equals accepts a trailing decimal", {K::Digit4, K::Decimal, K::Equals},
+           "4");
+
+    expect(calculator, "entry length is bounded",
+           {K::Digit1, K::Digit2, K::Digit3, K::Digit4, K::Digit5, K::Digit6,
+            K::Digit7, K::Digit8, K::Digit9, K::Digit0, K::Digit1, K::Digit2,
+            K::Digit3, K::Digit4, K::Decimal, K::Digit5, K::Digit6}, "12345678901234.5");
+    expect(calculator, "backspace makes room for another digit", {K::Backspace, K::Digit6},
+           "12345678901234.6");
+}
+
+void testOperationSequencing() {
+    expect("evaluate from left to right",
+           {K::Digit2, K::Add, K::Digit3, K::Multiply, K::Digit4, K::Equals}, "20");
+    expect("replace a pending operator",
+           {K::Digit2, K::Multiply, K::Add, K::Digit3, K::Equals}, "5");
+
+    Calculator calculator;
+    expect(calculator, "backspace leaves pending left operand alone",
+           {K::Digit1, K::Digit6, K::Divide, K::Backspace}, "16");
+    expect(calculator, "equals without right operand leaves value alone", {K::Equals},
+           "16");
+    expect(calculator, "equals cancels pending operator", {K::Digit5, K::Equals}, "5");
+    expect(calculator, "operator after equals uses the result",
+           {K::Add, K::Digit3, K::Equals}, "8");
+    expect(calculator, "repeated equals and backspace leave result alone",
+           {K::Equals, K::Backspace}, "8");
+    expect(calculator, "decimal after equals starts fresh", {K::Decimal, K::Digit4}, "0.4");
+    expect(calculator, "digit after equals starts fresh", {K::Equals, K::Digit7}, "7");
+    expect(calculator, "non-terminating result is rounded for display",
+           {K::Clear, K::Digit1, K::Divide, K::Digit3, K::Equals}, "0.333333333333333");
+    expect(calculator, "continued arithmetic uses the unrounded value",
+           {K::Multiply, K::Digit3, K::Equals}, "1");
+}
+
+void testClearAndErrors() {
+    Calculator calculator;
+    expect(calculator, "clear discards both operands and the operator",
+           {K::Digit8, K::Multiply, K::Digit9, K::Decimal, K::Clear}, "0");
+    expect(calculator, "equals after clear uses only new entry", {K::Digit4, K::Equals}, "4");
+    expect(calculator, "division by decimal zero",
+           {K::Divide, K::Digit0, K::Decimal, K::Digit0, K::Equals}, "Error");
+    expect(calculator, "error persists until clear", {K::Backspace, K::Digit3, K::Add}, "Error");
+    expect(calculator, "clear recovers from division by zero", {K::Clear}, "0");
+    expect(calculator, "fresh calculation after recovery",
+           {K::Digit6, K::Divide, K::Digit3, K::Equals}, "2");
+    expect(calculator, "division by zero when chaining", {K::Divide, K::Digit0, K::Add}, "Error");
+    expect(calculator, "clear discards failed chain", {K::Clear, K::Digit3, K::Equals}, "3");
+
+    // Multiply by 10^14 until the result exceeds long double's range.
+    for (int i = 0; i <= std::numeric_limits<long double>::max_exponent10 / 14; ++i) {
+        calculator.press(K::Multiply);
+        calculator.press(K::Digit1);
+        for (int j = 0; j < 14; ++j) {
+            calculator.press(K::Digit0);
+        }
+        calculator.press(K::Equals);
+    }
+    expect(calculator, "numeric overflow", {}, "Error");
+}
+
+class CommaDecimal : public std::numpunct<char> {
+    char do_decimal_point() const override { return ','; }
+    char do_thousands_sep() const override { return '_'; }
+    std::string do_grouping() const override { return "\3"; }
+};
+
+void testLocaleIndependence() {
+    const std::locale commaLocale(std::locale::classic(), new CommaDecimal);
+    const auto previous = std::locale::global(commaLocale);
+    expect("decimal parsing and formatting ignore the global locale",
+           {K::Digit1, K::Digit2, K::Digit3, K::Digit4, K::Decimal, K::Digit5, K::Add,
+            K::Decimal, K::Digit7, K::Digit5, K::Equals}, "1235.25");
+    std::locale::global(previous);
+}
+
+} // namespace
+
+int main() {
+    testArithmetic();
+    testEntryEditing();
+    testOperationSequencing();
+    testClearAndErrors();
+    testLocaleIndependence();
+    if (failures != 0) {
+        std::cerr << failures << " calculator check(s) failed\n";
+        return 1;
+    }
+    std::cout << "All calculator checks passed\n";
+}
