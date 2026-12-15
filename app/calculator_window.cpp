@@ -54,7 +54,7 @@ constexpr ButtonSpec buttons[] = {
     {Key::Decimal, ".", "digit", 4, 2, 1, 1, "Decimal point"},
 };
 
-constexpr auto style = R"(
+constexpr auto calculatorStyleSheet = R"(
     QWidget#calculator { background: #22232d; }
     QLineEdit#display {
         background: #151620;
@@ -165,7 +165,7 @@ CalculatorWindow::CalculatorWindow() : display_(new QLineEdit(this))
         connect(button, &QPushButton::clicked, this, [this, key = spec.key] { applyKey(key); });
     }
 
-    setStyleSheet(QString::fromLatin1(style));
+    setStyleSheet(QString::fromLatin1(calculatorStyleSheet));
     updateDisplay();
     display_->setFocus();
     qApp->installEventFilter(this);
