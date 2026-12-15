@@ -34,12 +34,20 @@ fi
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 scratch=$(mktemp -d "$root/.check-build.XXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
+cleanup_scratch() {
+    local status=$?
+    if ! rm -rf -- "$scratch"; then
+        printf 'check.sh: could not remove scratch directory: %s\n' "$scratch" >&2
+        if (( status == 0 )); then status=1; fi
+    fi
+    exit "$status"
+}
+trap cleanup_scratch EXIT
 
 if [[ -n "$desktop" ]]; then
     case "$desktop" in
-        --desktop-x11) tools=(Xephyr xfwm4 dbus-daemon xrandr xprop xev stdbuf xclip) ;;
-        --no-pkg-config) tools=(Xephyr xfwm4 dbus-daemon xrandr xprop xev stdbuf) ;;
+        --desktop-x11) tools=(Xephyr xfwm4 dbus-daemon dbus-send xrandr xprop xev stdbuf xclip) ;;
+        --no-pkg-config) tools=(Xephyr xfwm4 dbus-daemon dbus-send xrandr xprop xev stdbuf) ;;
         --desktop-wayland) tools=(weston) ;;
         --desktop-xwayland) tools=(weston Xwayland xprop) ;;
     esac
@@ -93,8 +101,15 @@ if [[ -n "$desktop" ]]; then
     done
     env -i "${run_env[@]}" timeout --kill-after=5s 75s bash "$root/tests/gui/desktop_presentation.sh" "$desktop" "$scratch" "$app" &
     driver=$!
-    trap 'kill -TERM "$driver" 2>/dev/null || true; wait "$driver" || true; exit 1' HUP INT TERM
+    stop_desktop_driver() {
+        trap '' HUP INT TERM
+        kill -TERM "$driver" 2>/dev/null || true
+        wait "$driver" || true
+        exit 1
+    }
+    trap stop_desktop_driver HUP INT TERM
     wait "$driver"
+    trap - HUP INT TERM
     exit 0
 fi
 
