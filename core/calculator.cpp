@@ -21,9 +21,81 @@ std::string formatValue(long double value) {
     return output.str();
 }
 
+bool validEntry(const std::string& text) {
+    if (text.empty() || text.front() == '.' ||
+        (text.size() > 1 && text.front() == '0' && text[1] != '.')) {
+        return false;
+    }
+    int digits = 0;
+    bool decimal = false;
+    for (const char ch : text) {
+        if (ch >= '0' && ch <= '9') {
+            if (++digits > displayDigits) {
+                return false;
+            }
+        } else if (ch == '.' && !decimal) {
+            decimal = true;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
+Calculator::Snapshot Calculator::snapshot() const {
+    return {state_, pending_, display_, value_};
+}
+
+bool Calculator::restore(const Snapshot& snapshot) {
+    if (!std::isfinite(snapshot.value)) {
+        return false;
+    }
+    switch (snapshot.pending) {
+    case Operation::None:
+    case Operation::Add:
+    case Operation::Subtract:
+    case Operation::Multiply:
+    case Operation::Divide:
+        break;
+    default:
+        return false;
+    }
+
+    switch (snapshot.state) {
+    case State::Value:
+    case State::AwaitingOperand:
+        if ((snapshot.state == State::Value) != (snapshot.pending == Operation::None) ||
+            snapshot.display != formatValue(snapshot.value)) {
+            return false;
+        }
+        break;
+    case State::Entry:
+        if (!validEntry(snapshot.display)) {
+            return false;
+        }
+        break;
+    case State::Error:
+        if (snapshot.pending != Operation::None || snapshot.display != "Error" ||
+            snapshot.value != 0) {
+            return false;
+        }
+        break;
+    default:
+        return false;
+    }
+
+    display_ = snapshot.display;
+    state_ = snapshot.state;
+    pending_ = snapshot.pending;
+    value_ = snapshot.value;
+    completedCalculation_ = false;
+    return true;
+}
+
 void Calculator::press(Key key) {
+    completedCalculation_ = false;
     if (key == Key::Clear) {
         *this = Calculator{};
         return;
@@ -151,6 +223,7 @@ void Calculator::finishEntry() {
         return;
     }
     display_ = formatValue(value_);
+    completedCalculation_ = pending_ != Operation::None;
     pending_ = Operation::None;
     state_ = State::Value;
 }
@@ -159,6 +232,7 @@ void Calculator::setError() {
     display_ = "Error";
     pending_ = Operation::None;
     state_ = State::Error;
+    value_ = 0; // There is no usable accumulator in the error state.
 }
 
 } // namespace calc

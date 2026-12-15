@@ -19,13 +19,27 @@ enum class Key {
 // up to 15 digits. Results are rounded for display, not before the next operation.
 class Calculator {
 public:
-    void press(Key key);
-    const std::string& display() const { return display_; }
-
-private:
     enum class State { Value, Entry, AwaitingOperand, Error };
     enum class Operation { None, Add, Subtract, Multiply, Divide };
 
+    struct Snapshot {
+        State state;
+        Operation pending;
+        std::string display;
+        long double value;
+    };
+
+    void press(Key key);
+    const std::string& display() const { return display_; }
+
+    Snapshot snapshot() const;
+    // An invalid snapshot leaves the calculator unchanged.
+    bool restore(const Snapshot& snapshot);
+    // True only if the last press successfully evaluated a binary operation.
+    // This notification is transient: it is neither captured nor restored.
+    bool completedCalculation() const { return completedCalculation_; }
+
+private:
     void beginEntry();
     void appendDigit(char digit);
     void selectOperation(Operation operation);
@@ -36,6 +50,7 @@ private:
     State state_ = State::Value;
     Operation pending_ = Operation::None;
     long double value_ = 0;
+    bool completedCalculation_ = false;
 };
 
 } // namespace calc
