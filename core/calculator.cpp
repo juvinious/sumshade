@@ -44,6 +44,36 @@ bool validEntry(const std::string& text) {
 
 } // namespace
 
+std::string Calculator::calculationDisplay() const {
+    if (pending_ == Operation::None) {
+        return display_;
+    }
+
+    // While awaiting an operand, display_ already holds the formatted left value.
+    const bool hasRightEntry = state_ == State::Entry;
+    std::string text = hasRightEntry ? formatValue(value_) : display_;
+    switch (pending_) {
+    case Operation::None:
+        break;
+    case Operation::Add:
+        text += '+';
+        break;
+    case Operation::Subtract:
+        text += '-';
+        break;
+    case Operation::Multiply:
+        text += '*';
+        break;
+    case Operation::Divide:
+        text += '/';
+        break;
+    }
+    if (hasRightEntry) {
+        text += display_;
+    }
+    return text;
+}
+
 Calculator::Snapshot Calculator::snapshot() const {
     return {state_, pending_, display_, value_};
 }

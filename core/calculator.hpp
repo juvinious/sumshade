@@ -31,6 +31,8 @@ public:
 
     void press(Key key);
     const std::string& display() const { return display_; }
+    // The pending operation, if any; otherwise the ordinary display.
+    std::string calculationDisplay() const;
 
     Snapshot snapshot() const;
     // An invalid snapshot leaves the calculator unchanged.
