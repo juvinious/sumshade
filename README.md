@@ -63,7 +63,7 @@ This mode requires `Xvfb`, `xvfb-run`, `xauth`, `xdotool`, `xclip`, `timeout`, `
 
 ### Opt-in nested desktop checks
 
-Each command builds and runs the production executable (`BUILD_TESTING=OFF`). These checks start their own cookie-authenticated X displays, use a private Wayland socket and separate home, configuration, and state directories, and do not send input to the calling desktop. The configure and build steps each have a 120-second deadline, and the desktop driver has a 75-second deadline. The script stops its servers and removes the scratch directory on exit. A missing tool, unsupported fixture, or failed assertion exits nonzero; there are no skipped passes.
+Each command builds and runs the production executable (`BUILD_TESTING=OFF`). These checks start their own cookie-authenticated X displays, use a private Wayland socket and separate home, configuration, and state directories, and do not send input to the calling desktop. The configure and build steps each have a 120-second deadline, and the desktop driver has a 75-second deadline. The script stops its servers and attempts scratch-directory cleanup on exit. A missing tool, unsupported fixture, or failed assertion exits nonzero; there are no skipped passes.
 
 ```sh
 ./scripts/check.sh --desktop-x11
@@ -85,45 +85,36 @@ cmake --build build/no-pkg-config
 
 `--no-pkg-config` does this in a scratch build, checks that `QUICKCALC_HAVE_XCB` is absent from the compile commands and that `quickcalc` does not directly import `xcb_get_selection_owner`, then runs the fallback over a compositor that owns the X11 compositing selection. Qt's `xcb` plugin can still use XCB; the optional QuickCalc overlay implementation is the code omitted from this build.
 
-On the tested Ubuntu x86-64 system, the nesting tools were missing from `PATH`. With the other prerequisites already present and the Ubuntu package indexes available, this runs the same four commands with a checkout-local tool install (no root access or package installation):
+#### Checkout-local tools on Ubuntu
+
+On **Ubuntu 26.04 LTS x86-64 (amd64)**, run this from a writable checkout as a regular user if you do not have the nesting tools on `PATH`:
 
 ```sh
-(
-    set -eu
-    tools=$(mktemp -d "$PWD/.check-build.tools.XXXXXX")
-    trap 'rm -rf -- "$tools"' EXIT
-    (
-        cd "$tools"
-        apt-get download xserver-xephyr weston xwayland libweston-14-0 libaml0t64 \
-            libei1 libfreerdp-server3-3 libneatvnc0 liboeffis1 libseat1
-        for package in ./*.deb; do dpkg-deb -x "$package" root; done
-    )
-    usr="$tools/root/usr"
-    lib="$usr/lib/x86_64-linux-gnu"
-    export PATH="$usr/bin:$PATH"
-    export LD_LIBRARY_PATH="$lib:$lib/weston:$lib/libweston-14"
-    export WESTON_MODULE_MAP="x11-backend.so=$lib/libweston-14/x11-backend.so;desktop-shell.so=$lib/weston/desktop-shell.so;xwayland.so=$lib/libweston-14/xwayland.so"
-    export WESTON_DATA_DIR="$usr/share/weston"
-    export QUICKCALC_WESTON_LIBEXEC="$usr/libexec"
-    ./scripts/check.sh --desktop-x11
-    ./scripts/check.sh --desktop-wayland
-    ./scripts/check.sh --desktop-xwayland
-    ./scripts/check.sh --no-pkg-config
-)
+./scripts/check-desktop-local.sh
 ```
+
+With no arguments it downloads the tools once and runs all four modes in the order shown above. It reports each exit status and, if any mode fails, returns the first nonzero status after running the rest. To run only one mode, pass its flag, for example `./scripts/check-desktop-local.sh --desktop-wayland`.
+
+This entry point requires Bash, APT, `dpkg-deb`, network access to the configured Ubuntu repositories, and existing package indexes covering `main` and `universe`. All other build tools, Qt plugins, and fixture dependencies listed above must already be available. For an APT error, check that the existing indexes contain the packages and that the configured mirrors are reachable.
+
+The script uses `apt-get download` for `xserver-xephyr`, `weston`, `xwayland`, `libweston-14-0`, `libaml0t64`, `libei1`, `libfreerdp-server3-3`, `libneatvnc0`, `liboeffis1`, and `libseat1`. It extracts them into a unique `.check-build.tools.*` directory in the checkout and removes that directory on exit. It does not install packages, update indexes, or change package sources. The tool and library search paths and Weston's module map, data directory, and helper directory are set only for the `check.sh` subprocesses.
 
 #### Results on the integrated executable
 
-Ubuntu 26.04.1, Qt 6.10.2, XFWM 4.20.0, Xephyr 21.1.22, Weston 14.0.2, and Xwayland 24.1.10. Xephyr, Weston, and Xwayland were extracted from Ubuntu packages into the checkout for this run, not installed into the host. The commands above use those programs from `PATH`; a shell without Weston, for example, returns 1 with `--desktop-wayland requires weston`.
+Ubuntu 26.04.1, Qt 6.10.2, XFWM 4.20.0, Xephyr 21.1.22, Weston 14.0.2, and Xwayland 24.1.10. Before running the bootstrap, direct calls to the four `check.sh` commands below each exited 1 before configuring: `--desktop-x11` and `--no-pkg-config` required `Xephyr`; `--desktop-wayland` and `--desktop-xwayland` required `weston`. These reproduced the combined-base prerequisite failures.
 
-| Check | Layout and observations |
-| --- | --- |
-| `--desktop-x11` | XFWM/Xephyr, Qt `xcb`: one X root with two side-by-side 800×650 RandR monitors at 1×, no panels. Launches with the pointer on each monitor mapped an 800×650 alpha window on that monitor and a centered 308×394 card, with zero frame extents and the overlay above the ordinary `xev` window in the EWMH stack. Separately, the composited pixels over the white sentinel changed from `(255,255,255)` to `(105,105,105)` on the selected monitor and stayed white at the sampled location on the other. Keypad clicks and keyboard input survived dismissal and relaunch (`7 + 8.` resumed and completed as `15.5`). Escape, `✕`, and a backdrop click each restored the baseline frame. The underlying sentinel saw neither press nor release from the backdrop click, but saw both from the identical click after dismissal. |
-| `--desktop-wayland` | Weston nested on Xvfb, Qt `wayland`, one 1024×768 output at 1×, no panels, XWayland disabled. The native `xdg-shell` surface was 308×394; Weston placed it without a centering assertion. The surrounding output stayed unchanged apart from the test cursor. An outside click did not dismiss; keypad and keyboard input, Escape, and `✕` worked. |
-| `--desktop-xwayland` | Separate Weston run on Xvfb, Qt `xcb` on Weston's Xwayland, same 1024×768 layout. In this fixture the executable chose an alpha overlay, not the fallback. The centered card rendered over a background shaded from `(80,120,149)` to `(33,49,61)` with no visible title bar in the output. Input and all three dismissal paths worked. Weston reported nonzero `_NET_FRAME_EXTENTS` (`38, 38, 59, 38`) and an empty `_NET_WM_STATE` despite the no-decoration hint; this is **not** evidence of XWayland above-normal stacking, or a guarantee of appearance/placement on other compositors. |
-| `--no-pkg-config` | XFWM/Xephyr with the two-monitor layout above and the compositor selection present. The no-overlay build opened an opaque compact frameless window centered on the right monitor, left both sampled sentinel pixels unchanged, and stayed open when the exposed sentinel was clicked. Input and `✕` worked. |
+With `Xephyr`, `weston`, and `Xwayland` all absent from the caller's `PATH`, the first `["./scripts/check-desktop-local.sh"]` run downloaded and extracted all ten packages. The first three child commands below exited 0. The `--no-pkg-config` assertions completed, but the child exited 1 during scratch cleanup (`rm: cannot remove '…/desktop': Directory not empty`, with an Xfconf directory left behind). The wrapper returned 1 and removed its tool directory. The leftover child directory was removed before rerunning.
 
-The earlier exploratory Xephyr and Weston probes were used to choose fixtures, not counted as passes. In particular, using Xephyr's two `-screen` arguments with Xinerama exposed two heads but did not make both visible to Qt via RandR; the tracked check instead splits a single composited X root with `xrandr --setmonitor`. The Weston probe showed compact native placement and a different XWayland path; the checks above independently exercised both with the integrated binary. `--x11` still covers the bare-Xvfb smoke and session-restart cases, not compositor behavior.
+A fresh `["./scripts/check-desktop-local.sh"]` invocation, again without those three tools on `PATH`, downloaded and extracted the packages again, ran the commands below, and exited 0. No check scratch directories remained, and none of the tools were added to the caller's `PATH`.
+
+| Exact child argv | Exit | Nested layout and observations |
+| --- | --- | --- |
+| `["./scripts/check.sh", "--desktop-x11"]` | 0 | XFWM/Xephyr, Qt `xcb`: one X root with two side-by-side 800×650 RandR monitors at 1×, no panels. Launches on each monitor mapped an 800×650 alpha window and a centered 308×394 card, with zero frame extents and the overlay above the ordinary `xev` window in the EWMH stack. White sentinel pixels changed from `(255,255,255)` to `(105,105,105)` on the selected monitor and stayed white at the sampled location on the other. Keypad clicks and keyboard input survived dismissal and relaunch (`7 + 8.` resumed and completed as `15.5`). Escape, `✕`, and backdrop click restored the baseline frame. The sentinel saw neither press nor release from the backdrop click, but saw both from the identical click after dismissal. |
+| `["./scripts/check.sh", "--desktop-wayland"]` | 0 | Weston nested on Xvfb, Qt `wayland`, one 1024×768 output at 1×, no panels, XWayland disabled. The native `xdg-shell` surface was 308×394; Weston placed it without a centering assertion. The surrounding output stayed unchanged apart from the test cursor. An outside click did not dismiss; keypad and keyboard input, Escape, and `✕` worked. |
+| `["./scripts/check.sh", "--desktop-xwayland"]` | 0 | Separate Weston run on Xvfb, Qt `xcb` on Weston's Xwayland, same 1024×768 layout. This fixture chose an alpha overlay, not the fallback. The centered card rendered over a background shaded from `(80,120,149)` to `(33,49,61)` with no visible title bar in the output. Input and all three dismissal paths worked. Weston reported nonzero `_NET_FRAME_EXTENTS` (`38, 38, 59, 38`) and an empty `_NET_WM_STATE` despite the no-decoration hint. **XWayland stacking against ordinary windows was not verified.** |
+| `["./scripts/check.sh", "--no-pkg-config"]` | 0 | XFWM/Xephyr with the two-monitor layout above and the compositor selection present. The build without `QUICKCALC_HAVE_XCB` or the direct XCB selection-owner import opened an opaque compact frameless window centered on the right monitor. Both sampled sentinel pixels stayed unchanged, and the window stayed open when the exposed sentinel was clicked. Input and `✕` worked. |
+
+The earlier exploratory Xephyr and Weston probes were used to choose fixtures, not counted as passes. In particular, using Xephyr's two `-screen` arguments with Xinerama exposed two heads but did not make both visible to Qt via RandR; the tracked check instead splits a single composited X root with `xrandr --setmonitor`. The Weston probe showed compact native placement and a different XWayland path; the checks above independently exercised both with the integrated binary. `["./scripts/check.sh", "--x11"]` also exited 0: the core, storage, and offscreen GUI tests passed, as did the bare-Xvfb smoke and session-restart checks. Those checks do not cover compositor behavior.
 
 #### Physical desktop checklist
 
