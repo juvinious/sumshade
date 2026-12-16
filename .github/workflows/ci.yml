@@ -1,0 +1,27 @@
+name: Linux CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build and X11 check dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            qt6-base-dev libqt6widgets6t64 libqt6test6t64 qt6-qpa-plugins \
+            libxcb1-dev libxcb-cursor0 xvfb xauth xfonts-base xdotool xclip python3
+      - name: Run Linux checks on private displays
+        run: ./scripts/check.sh --x11
