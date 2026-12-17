@@ -1,6 +1,6 @@
 # Previous desktop test results
 
-These records are from local fixture runs, not from GitHub-hosted jobs or physical desktops. See [testing procedures and prerequisites](testing.md#opt-in-nested-desktop-checks) to reproduce the checks, or the [physical desktop checklist](testing.md#physical-desktop-checklist) for coverage still to verify on real hardware.
+These records are from local fixture runs, not from GitHub-hosted jobs or physical desktops. See the [nested desktop procedures](testing.md#opt-in-nested-desktop-checks), the [XEmbed tray procedure](testing.md#opt-in-real-x11-tray-check), or the [physical desktop checklist](testing.md#physical-desktop-checklist) for coverage still to verify on real hardware.
 
 ## Results on Sumshade
 
@@ -12,6 +12,14 @@ On Ubuntu 26.04.1 with Qt 6.10.2, `./scripts/check.sh --x11` exited 0 (core, sto
 | `["./scripts/check.sh", "--desktop-wayland"]` | 0 | Native Weston at 1×: `sumshade` app ID and `Sumshade` title, compact fallback without dimming or a close control, input, Escape, and no outside-click dismissal. Placement was left to Weston. |
 | `["./scripts/check.sh", "--desktop-xwayland"]` | 0 | Weston/XWayland at 1×: X11 identity, centered alpha overlay without a close control, dimming, input, Escape, and backdrop dismissal. XWayland stacking against ordinary windows was not verified. |
 | `["./scripts/check.sh", "--no-pkg-config"]` | 0 | XFWM/Xephyr at 1×: no compiled XCB overlay, X11 identity, centered frameless fallback without a close control, no dimming or outside-click dismissal, input, and Escape. |
+
+## Tray verification
+
+- **Offscreen regressions (`0c086cb`, `qt-tray-lifecycle`):** `./scripts/check.sh --x11` passed, including the offscreen tray cases and separate no-tray Xvfb tests. The tray cases simulated host availability and activation, checked the About text and intercepted the repository URL on click. A separate `-DSUMSHADE_BUILD_VERSION=v2.3.4` build passed all three CTest suites, including the versioned About text. CTest did not drive a real tray host or launch a browser.
+- **Nested XFCE StatusNotifier (`0c086cb`, `qt-tray-lifecycle`):** A production build ran with an XFCE 4.20.7 StatusNotifier tray in private Xvfb/XFWM sessions, not on a physical desktop. X input on the panel icon reopened one calculator in both compact and composited modes, keeping `7+` and letting it evaluate to `15`. The compact run exercised Escape and single-click raise while visible; the composited run exercised backdrop dismissal. The worker also reported right-click access to About, Configuration, and Quit, an unchanged session checksum after Configuration, and a clean Quit while the calculator was hidden. This was a separate host check, not an XEmbed run or evidence of browser navigation.
+- **Private Xvfb/stalonetray XEmbed baseline (`14ec44d`, `tray-host-verification-and-docs`):** With Ubuntu's `stalonetray` package `0.8.3-1build1`, `./scripts/check-tray.sh` built the pre-tray production binary, the host claimed the tray selection, and the calculator opened visibly. The command then exited 1 because no visible XEmbed icon docked. This is a baseline failure before tray implementation, not a combined production pass; no tray-click or menu interaction was reached in that run. See the [XEmbed test procedure and limits](testing.md#opt-in-real-x11-tray-check).
+
+These runs do not establish behavior on physical desktops, native Wayland or XWayland trays, other tray hosts, or when a tray host disappears and comes back. See the [manual checklist](testing.md#physical-desktop-checklist).
 
 ## Historical QuickCalc desktop results
 

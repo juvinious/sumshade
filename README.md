@@ -16,6 +16,8 @@ cmake --build build
 ./build/sumshade
 ```
 
+To label a versioned build, add `-DSUMSHADE_BUILD_VERSION=vX.Y.Z` to the CMake configure command, using the actual release tag (for example, `-DSUMSHADE_BUILD_VERSION=v1.2.3` shows `Version v1.2.3` in About). With the option unset in a fresh build, About shows `Sumshade` and `Development build`; it does not infer a version from Git or from the CMake project version. To clear a previously cached version, configure with `-DSUMSHADE_BUILD_VERSION=`.
+
 ## Controls
 
 | Action | On-screen keypad | Keyboard |
