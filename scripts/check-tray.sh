@@ -2,7 +2,7 @@
 # Opt-in black-box check with a real XEmbed notification area.
 set -euo pipefail
 
-usage() { printf 'Usage: %s\nBuild Sumshade and check it with stalonetray on private Xvfb.\n' "$0"; }
+usage() { printf 'Usage: %s\nCheck production Sumshade with stalonetray, a real clipboard, and AT-SPI on private Xvfb.\n' "$0"; }
 fail() { printf 'check-tray: %s\n' "$*" >&2; exit 1; }
 
 case "$#:${1-}" in
@@ -11,9 +11,27 @@ case "$#:${1-}" in
     *) usage >&2; exit 2 ;;
 esac
 
-for tool in cmake timeout Xvfb xauth mcookie stalonetray xdotool xwininfo xprop xclip xev python3; do
+for tool in cmake timeout Xvfb xauth mcookie stalonetray xdotool xwininfo xprop xclip xev python3 dbus-daemon dbus-send; do
     command -v "$tool" >/dev/null || fail "missing $tool; see docs/testing.md#opt-in-real-x11-tray-check"
 done
+registry=$(type -P at-spi2-registryd || true)
+if [[ -z $registry ]]; then
+    for dir in /usr/libexec /usr/lib/at-spi2-core; do
+        if [[ -x $dir/at-spi2-registryd ]]; then
+            registry=$dir/at-spi2-registryd
+            break
+        fi
+    done
+fi
+[[ -n $registry ]] || fail 'missing at-spi2-registryd; install at-spi2-core or provide the registry on PATH.'
+if ! env -i "PATH=$PATH" python3 - <<'PY'
+import gi
+gi.require_version('Atspi', '2.0')
+from gi.repository import Atspi
+PY
+then
+    fail 'Python needs PyGObject and the AT-SPI typelib (python3-gi and gir1.2-atspi-2.0 on Debian/Ubuntu).'
+fi
 if command -v ninja >/dev/null; then
     generator=Ninja
 elif command -v make >/dev/null; then
@@ -39,7 +57,7 @@ timeout -k 5s 120s cmake --build "$scratch/build"
 # In particular, do not inherit the current seat, D-Bus, Wayland, Qt, or
 # desktop integration settings. PATH can point to a checkout-local tray host.
 env -i "PATH=$PATH" LC_ALL=C.UTF-8 timeout -k 5s 60s bash \
-    "$root/tests/gui/tray_desktop.sh" "$scratch" "$scratch/build/sumshade" &
+    "$root/tests/gui/tray_desktop.sh" "$scratch" "$scratch/build/sumshade" "$registry" &
 driver=$!
 stop_driver() {
     trap '' HUP INT TERM
