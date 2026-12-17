@@ -28,7 +28,9 @@ cmake --build build
 
 Enter `2`, `+`, `3` to see `2+3`, then evaluate to get `5`. Calculator keys still work when an on-screen button has focus. Numeric keypad digits and operators work with Num Lock on; a keypad decimal comma counts as `.`. Select the read-only display text and press Ctrl+C to copy it without clearing. If division by zero shows an error, use `AC` or a Clear binding to start over.
 
-**Dismiss:** Press Escape in either mode. With the dimmed X11 overlay, you can also click the backdrop; that click is not passed through. The compact fallback (including native Wayland) has no dimming or outside-click dismissal. Neither mode has an in-app close button. See [desktop setup](docs/desktop.md) for platform limits and custom shortcuts.
+**Tray:** Sumshade opens visibly on normal launch. If your desktop tray supports single-click activation, left-click the Sumshade icon to reopen or raise the same calculator. Right-click the icon for **About** (build information and the project link), **Configuration** (a placeholder that changes nothing), or **Quit** (exit Sumshade).
+
+**Dismiss:** Press Escape in either mode. With the dimmed X11 overlay, you can also click the backdrop; that click is not passed through. Dismissal hides Sumshade without losing the current calculation when the tray is usable, and exits when no tray is available. The compact fallback (including native Wayland) has no dimming or outside-click dismissal. Neither mode has an in-app close button. See [desktop setup](docs/desktop.md) for tray and compositor limits and custom shortcuts.
 
 ## Local session and recent results
 

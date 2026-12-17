@@ -23,6 +23,31 @@ This adds a separate **production-only** `sumshade` build and drives it on priva
 
 This mode also requires `Xvfb`, `xvfb-run`, `xauth`, `xdotool`, `xclip`, `timeout`, `python3`, and Qt's `xcb` plugin. Missing prerequisites fail the check rather than silently skipping it.
 
+## Opt-in real X11 tray check
+
+```sh
+./scripts/check-tray.sh
+```
+
+This builds the production `sumshade` executable (`BUILD_TESTING=OFF`) and runs it with **stalonetray**, a real XEmbed tray host, on a private cookie-authenticated Xvfb display. It uses scratch home, configuration, state, cache, and runtime directories and does not connect to the caller's display or desktop session bus. Configure and build each have a 120-second deadline; the desktop driver has a 60-second deadline, with time for cleanup. The driver stops and reaps its children before the wrapper removes the scratch tree. A missing tool, unsupported host or Qt platform configuration, or failed interaction is an error, not a successful skip.
+
+Prerequisites: Bash, the [production build tools](../README.md#build-and-launch) including Make or Ninja, Qt's `xcb` plugin, GNU `timeout`, `Xvfb`, `xauth`, `mcookie`, `stalonetray` (0.8.3 used for host setup on Ubuntu), `xdotool`, `xwininfo`, `xprop`, `xclip`, `xev`, Python 3, and `libX11.so.6`. `stalonetray` must be runnable on `PATH`. The [existing desktop bootstrap](#checkout-local-tools-on-ubuntu) provides Xephyr and Weston, not a tray host. On Ubuntu 26.04 with `universe` indexes and `stalonetray`'s runtime libraries already installed, you can extract just that package into the checkout without installing it or changing package settings:
+
+```sh
+(
+    set -e
+    tools=$(mktemp -d "$PWD/.check-build.tray-tools.XXXXXX")
+    trap 'rm -rf -- "$tools"' EXIT
+    (cd "$tools" && apt-get -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= download stalonetray &&
+        dpkg-deb -x ./stalonetray_*.deb root)
+    PATH="$tools/root/usr/bin:$PATH" ./scripts/check-tray.sh
+)
+```
+
+The check looks for the embedded icon and uses X11 mouse clicks, not synthetic Qt tray signals. It checks visible startup, single-click raise over another window and single-click reopen after Escape, continuing a pending calculation in the same process, right-click and selection of each menu action, opening and dismissing the About and Configuration dialogs, unchanged calculation and saved state after Configuration, and clean exit via Quit. The dialog checks do not read the build text or activate the About link; no browser is opened. Use the checklist below to verify that text and link.
+
+There is no window manager or compositor in this tray fixture. It does not check backdrop dismissal with a tray, native Wayland or XWayland trays, or physical desktops. The bare-Xvfb smoke and restart checks run **without** a tray host. Offscreen and synthetic tray fixtures exercise code paths, not desktop delivery of icon input. The nested compositor checks below do not start a panel or verify tray interactions.
+
 ## Opt-in nested desktop checks
 
 Each command builds and runs the production executable (`BUILD_TESTING=OFF`). These checks start their own cookie-authenticated X displays, use separate home, configuration, and state directories, and do not send input to the calling desktop. The Weston checks also use a private Wayland socket. The configure and build steps each have a 120-second deadline, and the desktop driver has a 75-second deadline. The driver stops and waits for the processes it launched before `check.sh` removes its scratch directory. A missing tool, unsupported fixture, failed assertion, or scratch-removal error exits nonzero; there are no skipped passes.
@@ -67,10 +92,18 @@ See the [previous nested desktop results](desktop-test-results.md) for fixture o
 
 The [previous nested runs](desktop-test-results.md) did not exercise physical desktops, mixed-DPI or fractional scaling, vertically offset monitors, panel work areas, compositor window rules, XWayland stacking against ordinary windows, or compositors other than the fixtures. Nested geometry and pixel assertions do not replace a visual check on a real desktop.
 
-For a desktop test, record the desktop and compositor/window manager, Qt backend (`xcb` or `wayland`), display layout/scales, and which steps passed:
+Use a disposable desktop session (for example, a VM with a panel and its tray already enabled) for manual tray testing. Do not reconfigure a live desktop to add or remove tray support. Build the production binary there and launch from a terminal with fresh state:
 
-1. **Composited X11:** Start with the pointer away from the center and an ordinary window underneath. Confirm that the frameless calculator opens centered and above ordinary windows, with a visibly translucent backdrop on the chosen display. Check that the keypad is legible and that clicking inside it performs arithmetic without dismissal.
-2. **Dismissal:** Check that there is no in-app close button. Try Escape and a backdrop click in separate launches. Each should remove both calculator and dimming. Place a harmless clickable control underneath the backdrop and verify that it does not receive the dismissing click.
-3. **Multiple displays:** Relaunch with the pointer on each display, including a non-primary one, with mixed scales or offsets if available. Confirm that only the chosen display is dimmed and that the card is centered on it. Note any panel, focus, or window-manager effects.
-4. **Fallback and native Wayland:** Test X11 without compositing and a native Wayland launch (`QT_QPA_PLATFORM=wayland ./build/sumshade`). Expect a compact frameless window, no dimming, and no outside-click dismissal. Check input, the absence of a close button, and Escape dismissal. Note Wayland placement and, if configured, verify a compositor rule separately. If testing XWayland, record it separately from native Wayland.
-5. **Session:** To avoid changing normal history, launch each time with the same temporary absolute `XDG_STATE_HOME`. Enter `7 + 8.`, dismiss, reopen to `7+8.`, and finish with `5 =` to get `15.5`. Reopen and confirm the result. Use AC, dismiss, and relaunch to `0`; repeat with Delete after a new calculation. Verify keypad input, Backspace, Ctrl+C, and error recovery as needed.
+```sh
+state=$(mktemp -d)
+XDG_STATE_HOME="$state" QT_QPA_PLATFORM=xcb ./build/sumshade
+```
+
+For a native Wayland session use `QT_QPA_PLATFORM=wayland` instead. Reuse that same absolute state path for restart checks; after the last Sumshade instance exits, remove the temporary directory with `rm -rf -- "$state"`. Record the tray host or absence of one, compositor/window manager, Qt backend, display layout/scales, and which steps actually passed:
+
+1. **Tray activation:** Confirm that the calculator opens visibly on launch and an icon appears in the notification area (check overflow if applicable). With a host that supports single-click activation, click once while the calculator is open: it should raise the same window without creating another. Enter `7 + 8.`, press Escape, and wait for the calculator to disappear while the icon remains. Single-click to reopen `7+8.`, then enter `5 =` to get `15.5`. If the host does not send single-click activation, record that limitation, not a pass.
+2. **Tray menu:** Right-click and confirm the three entries: About, Configuration, and Quit. Open About and verify the name, the actual build identifier (unversioned builds should identify themselves as development builds), and a link to the verified project repository. For link activation, use a browser only inside the disposable session and compare its destination with the verified repository URL. Open and close Configuration, confirm it is a placeholder and that the calculation is unchanged. Dismiss the calculator, choose Quit from the tray, and confirm the icon disappears and the launch command returns successfully.
+3. **Composited X11:** Start with the pointer away from the center and an ordinary window underneath. Confirm that the frameless calculator opens centered and above ordinary windows, with a visibly translucent backdrop on the chosen display. Check that the keypad is legible and that clicking inside it performs arithmetic without dismissal. Try Escape and a backdrop click separately; each should remove both calculator and dimming. Place a harmless clickable control underneath the backdrop and verify it does not receive the dismissing click. With a tray, reopen via the icon and confirm the current calculation is unchanged.
+4. **Multiple displays:** Relaunch with the pointer on each display, including a non-primary one, with mixed scales or offsets if available. Confirm that only the chosen display is dimmed and that the card is centered on it. Note any panel, focus, or window-manager effects.
+5. **Fallback and no tray:** Test X11 without compositing and a native Wayland launch. Expect a compact frameless window, no dimming or outside-click dismissal, working input, and no in-app close button. In a disposable session with no tray host, confirm the app still starts visibly and Escape exits the process. Note Wayland placement and, if configured, verify a compositor rule separately. Record XWayland separately from native Wayland.
+6. **Session restart:** In the same temporary state directory, quit and relaunch to confirm a pending expression or completed result is restored. Use AC, quit, and relaunch to `0`; repeat with Delete after a new calculation. Verify keypad input, Backspace, Ctrl+C, and error recovery as needed.
