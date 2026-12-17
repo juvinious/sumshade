@@ -23,7 +23,9 @@ init_x11() {
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
 
-    mkdir "$scratch/home"
+    export XDG_CONFIG_HOME="$scratch/config" XDG_CONFIG_DIRS="$scratch/config"
+    export XDG_DATA_HOME="$scratch/data" XDG_CACHE_HOME="$scratch/cache"
+    mkdir "$scratch/home" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
     read -r screen_width screen_height <<< "$(xdotool getdisplaygeometry)"
     [[ "$screen_width $screen_height" == '1024 768' ]] || fail 'expected the private 1024×768 server'
     # Deliberately start the pointer away from the center.
@@ -155,6 +157,11 @@ run_smoke() {
     expect_display '8-2'
     press KP_Enter
     expect_display 6
+    press plus 1 2
+    click_key 0 1 # ⌫ removes only the final character.
+    expect_display '6+1'
+    press Clear # X11 keysym for hardware Clear, not Backspace or Delete.
+    expect_display 0
 
     click_key 0 0 # Focus AC before dismissal.
     press Escape

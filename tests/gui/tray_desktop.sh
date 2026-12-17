@@ -262,6 +262,12 @@ reopen_calculator() {
     focus_display
 }
 focus_display
+# A session predating the preference should still have its legacy result after
+# a default reset. The History checks below must find it alongside live pairs.
+xdotool key 1 plus 2
+await 'legacy session did not accept a pending expression' copy_is '1+2'
+xdotool key Delete
+await 'Delete did not reset the calculation in the legacy session' copy_is 0
 xdotool key 7 plus 8 period
 await 'calculator did not display the pending expression 7+8.' copy_is '7+8.'
 hide_calculator
@@ -368,6 +374,8 @@ check_empty_history() {
     local after=$1
     seed_clipboard
     open_history
+    diff -u --label expected --label 'History labels' <(printf '%s\n' 'No recent results') <(cut -f3 history.rows) ||
+        fail "History was not empty after $after"
     center_click "$submenu" 1
     viewable "$submenu" || fail "History was selectable after $after"
     clipboard_is "$clipboard_seed" || fail "empty History changed the clipboard after $after"
@@ -375,37 +383,97 @@ check_empty_history() {
     await 'empty History did not dismiss' menus_closed
     release_clipboard_seed
 }
-check_dialog() {
-    local title=$1 name=$2
-    await "$name dialog did not appear" visible --all --pid "$app_pid" --name "$title"
+close_dialog() {
+    local title=$1
     # A bare X server has no WM to assign focus to this dialog. Use Escape as
     # ordinary keyboard input once it is focused, not a close-window message.
-    xdotool windowfocus "$found" key Escape
-    await "$name dialog did not close" dialog_hidden "$title"
-    kill -0 "$app_pid" 2>/dev/null || fail "$name dialog dismissal exited the app"
+    xdotool windowfocus "$dialog" key Escape
+    await "$title dialog did not close" dialog_hidden "$title"
+    if app_stopped; then fail "$title dialog dismissal exited the app"; fi
 }
 dialog_hidden() {
     ! xdotool search --maxdepth 1 --onlyvisible --all --pid "$app_pid" --name "$1" >/dev/null 2>&1
 }
+open_configuration() {
+    open_menu
+    xdotool key Down Down Return
+    await 'Configuration dialog did not appear' visible --all --pid "$app_pid" --name '[Cc]onfiguration'
+    dialog=$found
+}
+read_reset_checkbox() {
+    local expected=$1 coordinates
+    # Find the visible control by its accessible role and user-facing label.
+    # AT-SPI only observes the UI; the click below still goes through XTEST.
+    coordinates=$(timeout 1s python3 - "$expected" 2> checkbox.log <<'PY'
+import sys
+
+import gi
+
+gi.require_version('Atspi', '2.0')
+from gi.repository import Atspi
+
+
+def descendants(node):
+    for index in range(node.get_child_count()):
+        child = node.get_child_at_index(index)
+        if child:
+            yield child
+            yield from descendants(child)
+
+
+expected, = sys.argv[1:]
+label = 'Also clear saved history with AC / Delete'
+root = Atspi.get_desktop(0)
+for index in range(root.get_child_count()):
+    app = root.get_child_at_index(index)
+    if not app:
+        continue
+    app.set_cache_mask(Atspi.Cache.NONE)
+    for widget in descendants(app):
+        if widget.get_role() != Atspi.Role.CHECK_BOX or widget.get_name() != label:
+            continue
+        states = widget.get_state_set()
+        actual = 'checked' if states.contains(Atspi.StateType.CHECKED) else 'unchecked'
+        if not states.contains(Atspi.StateType.SHOWING):
+            continue
+        if actual != expected:
+            sys.exit(f'{label!r} is {actual}, expected {expected}')
+        rect = widget.get_extents(Atspi.CoordType.SCREEN)
+        if rect.width <= 0 or rect.height <= 0:
+            sys.exit(f'{label!r} has no clickable bounds')
+        print(rect.x + 8, rect.y + rect.height // 2)  # Click the indicator, not blank space.
+        sys.exit(0)
+sys.exit(f'no visible checkbox labeled {label!r}')
+PY
+    ) || return 1
+    read -r checkbox_x checkbox_y <<< "$coordinates"
+}
+expect_reset_checkbox() {
+    await "expected the history-reset checkbox to be $1" read_reset_checkbox "$1"
+}
+toggle_reset_checkbox() {
+    expect_reset_checkbox "$1"
+    xdotool mousemove "$checkbox_x" "$checkbox_y" click 1
+    expect_reset_checkbox "$2"
+}
+
 open_menu
 xdotool key Down Return
-check_dialog '[Aa]bout' About
-# Check durable state as well as the GUI; only the app uses these private trees.
-cp -R state state.before
-cp -R config config.before
-open_menu
-xdotool key Down Down Return
-check_dialog '[Cc]onfiguration' Configuration
-diff -r state.before state
-diff -r config.before config
+await 'About dialog did not appear' visible --all --pid "$app_pid" --name '[Aa]bout'
+dialog=$found
+close_dialog '[Aa]bout'
+open_configuration
+expect_reset_checkbox unchecked
+close_dialog '[Cc]onfiguration'
 await 'calculator was not visible after the menu dialogs' calculator_visible
 calculator=$found
 focus_display
-await 'configuration changed the result' copy_is 15.5
+await 'opening Configuration changed the result' copy_is 15.5
 
-printf 'X11 tray: About and Configuration dialogs and unchanged state passed.\n'
+printf 'X11 tray: About and Configuration dialogs, legacy default off, and unchanged calculation passed.\n'
 
 quit_from_tray() {
+    focus_display
     hide_calculator
     open_menu
     xdotool key Up Return  # Quit is the last action, below the separator.
@@ -488,21 +556,115 @@ await 'calculator was not visible after checking restored history' calculator_vi
 focus_display
 await 'restart did not restore the error display' copy_is Error
 printf 'X11 tray: live history, error exclusion, and restart restore passed.\n'
+quit_from_tray
 
-read -r width height <<< "$(size "$calculator")"
-# Click AC in the upper-left keypad cell (five 46px rows, 8px gaps, 14px bottom margin).
-xdotool mousemove --window "$calculator" "$((width/8))" "$((height - 14 - 4*54 - 23))" click 1
+click_top_key() {
+    local column=$1 width height
+    read -r width height <<< "$(size "$calculator")"
+    # AC and ⌫ are the first two cells (46px rows, 8px gaps, 14px bottom margin).
+    xdotool mousemove --window "$calculator" "$(((2 * column + 1) * width / 8))" \
+        "$((height - 14 - 4*54 - 23))" click 1
+}
+check_character_deletion() {
+    focus_display
+    xdotool key 1 plus 2 3 4
+    await 'expected a pending expression before character deletion' copy_is '1+234'
+    xdotool key BackSpace
+    await 'Backspace did not remove only the last character' copy_is '1+23'
+    check_history_labels "$@"
+    click_top_key 1 # ⌫
+    focus_display
+    await '⌫ did not remove only the last character' copy_is '1+2'
+    check_history_labels "$@"
+    focus_display
+}
+
+# Start the reset scenario with no session or setting, independent of legacy
+# migration above. Reuse these same private directories for every relaunch.
+export XDG_STATE_HOME="$scratch/reset-state" XDG_CONFIG_HOME="$scratch/reset-config"
+mkdir -m 700 "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"
+start_app reset-default.log
+open_configuration
+expect_reset_checkbox unchecked
+close_dialog '[Cc]onfiguration'
 focus_display
-await 'AC did not reset the display' copy_is 0
-check_empty_history AC
+xdotool key 7 plus 5 Return
+await 'calculator did not complete 7+5 in the fresh session' copy_is 12
+xdotool key asterisk 2 Return
+await 'calculator did not complete 12*2 in the fresh session' copy_is 24
+reset_history=('12*2 = 24' '7+5 = 12')
+xdotool key 9 minus 4
+await 'expected a pending expression before default AC' copy_is '9-4'
+click_top_key 0 # AC
+focus_display
+await 'default AC did not reset the calculation' copy_is 0
+check_history_labels "${reset_history[@]}"
+quit_from_tray
+
+start_app reset-after-default-ac.log
+check_history_labels "${reset_history[@]}"
+focus_display
+await 'default AC did not persist the cleared calculation' copy_is 0
+check_character_deletion "${reset_history[@]}"
+xdotool key Delete
+await 'default Delete did not reset the calculation' copy_is 0
+check_history_labels "${reset_history[@]}"
+quit_from_tray
+
+start_app reset-opt-in.log
+check_history_labels "${reset_history[@]}"
+focus_display
+await 'default Delete did not persist the cleared calculation' copy_is 0
+printf 'X11 tray: default AC and Delete retained completed entries immediately and after restart.\n'
+
+open_configuration
+toggle_reset_checkbox unchecked checked
+close_dialog '[Cc]onfiguration'
+check_history_labels "${reset_history[@]}" # Enabling is not itself a reset.
+check_character_deletion "${reset_history[@]}"
+click_top_key 0 # AC
+focus_display
+await 'opt-in AC did not reset the calculation' copy_is 0
+check_empty_history 'opt-in AC'
+quit_from_tray
+
+start_app reset-enabled-restarted.log
+check_empty_history 'restart after opt-in AC'
+focus_display
+await 'opt-in AC did not persist the cleared calculation' copy_is 0
+open_configuration
+expect_reset_checkbox checked
+close_dialog '[Cc]onfiguration'
 focus_display
 xdotool key 3 asterisk 4 Return
-await 'calculator did not finish the new expression after AC' copy_is 12
-check_history 12
+await 'calculator did not complete a new equation after restart' copy_is 12
+check_history_labels '3*4 = 12'
 focus_display
-xdotool key Delete  # Keyboard Clear binding.
-await 'keyboard Clear did not reset the display' copy_is 0
-check_empty_history 'keyboard Clear'
-focus_display
+xdotool key Delete
+await 'opt-in Delete did not reset the calculation after restart' copy_is 0
+check_empty_history 'opt-in Delete after restart'
 quit_from_tray
-printf 'X11 tray: AC and keyboard Clear empty History, and Quit from the tray after Escape, passed.\n'
+
+start_app reset-disable.log
+check_empty_history 'restart after opt-in Delete'
+focus_display
+await 'opt-in Delete did not persist the cleared calculation' copy_is 0
+xdotool key 5 plus 4 Return
+await 'calculator did not complete a new equation before disabling the option' copy_is 9
+open_configuration
+toggle_reset_checkbox checked unchecked
+close_dialog '[Cc]onfiguration'
+check_history_labels '5+4 = 9' # Disabling must not discard the new pair either.
+quit_from_tray
+
+start_app reset-disabled-restarted.log
+open_configuration
+expect_reset_checkbox unchecked
+close_dialog '[Cc]onfiguration'
+focus_display
+await 'relaunch after disabling the option did not restore the result' copy_is 9
+xdotool key Delete
+await 'Delete did not reset the calculation after disabling the option' copy_is 0
+check_history_labels '5+4 = 9'
+quit_from_tray
+printf 'X11 tray: opt-in clears History immediately and across restarts, can be turned off, and never affects character deletion.\n'
