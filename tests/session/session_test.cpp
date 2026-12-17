@@ -297,9 +297,12 @@ void SessionTest::defaultStatePath() {
     QVERIFY(qputenv("XDG_STATE_HOME", QFile::encodeName(xdg.path())));
     Session explicitXdg;
     press(explicitXdg, {K::Digit1});
-    const auto fallback = sessionFile(home.filePath(QStringLiteral(".local/state/quickcalc")));
-    QVERIFY(QFile::exists(sessionFile(xdg.filePath(QStringLiteral("quickcalc")))));
+    const auto fallback = sessionFile(home.filePath(QStringLiteral(".local/state/sumshade")));
+    QVERIFY(QFile::exists(sessionFile(xdg.filePath(QStringLiteral("sumshade")))));
     QVERIFY(!QFile::exists(fallback));
+    Session restoredXdg;
+    QVERIFY(restoredXdg.load());
+    QCOMPARE(restoredXdg.calculator().display(), "1");
 
     const auto relativeXdg = QDir::current().relativeFilePath(xdg.filePath(QStringLiteral("relative")));
     QVERIFY(qputenv("XDG_STATE_HOME", QFile::encodeName(relativeXdg)));
@@ -307,6 +310,11 @@ void SessionTest::defaultStatePath() {
     press(relativeIgnored, {K::Digit2});
     QVERIFY(QFile::exists(fallback));
     QVERIFY(!QFile::exists(xdg.filePath(QStringLiteral("relative"))));
+
+    QVERIFY(qputenv("XDG_STATE_HOME", ""));
+    Session emptyXdg;
+    QVERIFY(emptyXdg.load());
+    QCOMPARE(emptyXdg.calculator().display(), "2");
     QVERIFY(qunsetenv("XDG_STATE_HOME"));
     Session unsetXdg;
     QVERIFY(unsetXdg.load());

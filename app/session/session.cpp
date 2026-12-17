@@ -25,8 +25,7 @@ using Operation = calc::Calculator::Operation;
 constexpr int formatVersion = 1;
 constexpr qint64 maxFileBytes = 8192;
 const auto fileName = QStringLiteral("session.json");
-// Keep reading and writing QuickCalc's v1 session in place, regardless of Qt identity.
-const auto stateNamespace = QStringLiteral("quickcalc");
+const auto stateNamespace = QStringLiteral("sumshade");
 
 template <typename Enum>
 using EnumName = std::pair<Enum, const char*>;
