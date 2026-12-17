@@ -15,10 +15,15 @@ public:
     // An explicit state directory must be an absolute filesystem path.
     explicit Session(QString stateDirectory);
 
-    // Restore before constructing the window. Missing or invalid data resets
-    // both the calculator and history and returns false.
+    // Restore before constructing the window. Missing or invalid data leaves
+    // the calculator, history and preferences at their defaults and returns false.
     bool load();
     calc::Calculator& calculator() { return calculator_; }
+
+    bool clearSavedHistoryOnReset() const { return clearSavedHistoryOnReset_; }
+    // Apply immediately and save without changing the calculator or history.
+    // A failed write returns false without undoing the preference change.
+    bool setClearSavedHistoryOnReset(bool enabled);
 
     // Call once, immediately after calculator().press(key). A failed write
     // returns false without rolling back the in-memory state or history.
@@ -32,6 +37,7 @@ private:
     QString stateDirectory_;
     calc::Calculator calculator_;
     QList<HistoryEntry> recentHistory_;
+    bool clearSavedHistoryOnReset_ = false;
 };
 
 } // namespace sumshade

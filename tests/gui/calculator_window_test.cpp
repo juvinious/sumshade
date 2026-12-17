@@ -4,7 +4,6 @@
 
 #include <QClipboard>
 #include <QDesktopServices>
-#include <QDir>
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
@@ -27,6 +26,25 @@ QPushButton* findButton(const CalculatorWindow& window, const QString& text)
         }
     }
     return nullptr;
+}
+
+QAction* findAction(const QMenu& menu, const QString& text)
+{
+    for (auto* action : menu.actions()) {
+        if (action->text() == text) {
+            return action;
+        }
+    }
+    return nullptr;
+}
+
+QAction* clearHistoryAction(const QMenu& trayMenu)
+{
+    const auto* configuration = findAction(trayMenu, QStringLiteral("Configuration"));
+    if (!configuration || !configuration->menu()) {
+        return nullptr;
+    }
+    return findAction(*configuration->menu(), QStringLiteral("Also clear saved history with AC / Delete"));
 }
 
 QString buttonLabel(QChar key)
@@ -65,7 +83,10 @@ private slots:
     void simulatedTrayLifecycle_data();
     void simulatedTrayLifecycle();
     void trayHistoryCopiesLegacyResultAndFullPair();
-    void simulatedTrayMenuDialogs();
+    void trayResetPreferenceReloads();
+    void resetAndCharacterDeletion_data();
+    void resetAndCharacterDeletion();
+    void simulatedTrayAbout();
 
 public slots:
     void captureBrowserUrl(const QUrl& url) { browserUrl_ = url; }
@@ -252,7 +273,8 @@ void CalculatorWindowTest::divideByZeroAndRecover()
     QCOMPARE(session.recentHistory().first().result, QStringLiteral("9"));
     QTest::keyClick(display, Qt::Key_C);
     QCOMPARE(display->text(), QStringLiteral("0"));
-    QVERIFY(session.recentHistory().isEmpty());
+    QCOMPARE(session.recentHistory().size(), 1);
+    QCOMPARE(session.recentHistory().first().result, QStringLiteral("9"));
     QTest::keyClicks(display, QStringLiteral("1+2"));
     QTest::keyClick(display, Qt::Key_Return);
     QCOMPARE(display->text(), QStringLiteral("3"));
@@ -607,26 +629,170 @@ void CalculatorWindowTest::trayHistoryCopiesLegacyResultAndFullPair()
     copy(1, Qt::RightButton, QStringLiteral("-4"));
 }
 
-void CalculatorWindowTest::simulatedTrayMenuDialogs()
+void CalculatorWindowTest::trayResetPreferenceReloads()
 {
-    QTemporaryDir workspace;
-    QVERIFY(workspace.isValid());
-    const auto configPath = workspace.filePath(QStringLiteral("config"));
-    QVERIFY(QDir().mkdir(configPath));
-    const auto oldConfigHome = qgetenv("XDG_CONFIG_HOME");
-    qputenv("XDG_CONFIG_HOME", QFile::encodeName(configPath));
-    const auto restoreConfigHome = qScopeGuard([&] {
-        if (oldConfigHome.isNull()) {
-            qunsetenv("XDG_CONFIG_HOME");
-        } else {
-            qputenv("XDG_CONFIG_HOME", oldConfigHome);
+    const QTemporaryDir state;
+    QVERIFY(state.isValid());
+    {
+        using K = calc::Key;
+        sumshade::Session session(state.path());
+        for (const auto key : {K::Digit2, K::Add, K::Digit3, K::Equals, K::Digit7, K::Multiply}) {
+            session.calculator().press(key);
+            QVERIFY(session.afterKey(key));
         }
-    });
-    const auto statePath = workspace.filePath(QStringLiteral("state"));
-    sumshade::Session session(statePath);
+    }
+    // Rebuild the tray from disk between changes, as on restart. Neither the
+    // initial checkmark nor toggling it should change the display or history.
+    for (int launch = 0; launch < 3; ++launch) {
+        const bool enabled = launch == 1;
+        sumshade::Session session(state.path());
+        QVERIFY(session.load());
+        CalculatorWindow window(&session.calculator());
+        sumshade::Tray tray(window, QSystemTrayIcon::isSystemTrayAvailable,
+                            [&] { return session.recentHistory(); }, session.clearSavedHistoryOnReset(),
+                            [&](bool checked) { QVERIFY(session.setClearSavedHistoryOnReset(checked)); });
+        auto* icon = tray.findChild<QSystemTrayIcon*>();
+        QVERIFY(icon && icon->contextMenu());
+        auto* option = clearHistoryAction(*icon->contextMenu());
+        auto* display = window.findChild<QLineEdit*>(QStringLiteral("display"));
+        QVERIFY(option && option->isCheckable() && option->isEnabled() && display);
+        QCOMPARE(option->isChecked(), enabled);
+        if (launch < 2) {
+            option->trigger();
+            QCOMPARE(option->isChecked(), !enabled);
+            QCOMPARE(session.clearSavedHistoryOnReset(), !enabled);
+        }
+        QCOMPARE(display->text(), QStringLiteral("7*"));
+        QCOMPARE(session.calculator().calculationDisplay(), "7*");
+        QCOMPARE(session.recentHistory().size(), 1);
+        QCOMPARE(session.recentHistory().first().expression, std::optional{QStringLiteral("2+3")});
+        QCOMPARE(session.recentHistory().first().result, QStringLiteral("5"));
+    }
+}
+
+void CalculatorWindowTest::resetAndCharacterDeletion_data()
+{
+    QTest::addColumn<Qt::Key>("resetKey");
+    QTest::addColumn<bool>("clearHistory");
+    QTest::addColumn<QString>("suffix");
+    QTest::addColumn<QString>("beforeReset");
+    const auto pending = QStringLiteral("7*8");
+    const auto result = QStringLiteral("56");
+    const auto error = QStringLiteral("Error");
+    QTest::newRow("default-AC") << Qt::Key_unknown << false << QString() << pending;
+    QTest::newRow("default-Delete") << Qt::Key_Delete << false << QString() << pending;
+    QTest::newRow("default-C") << Qt::Key_C << false << QStringLiteral("/0=") << error;
+    QTest::newRow("default-Clear") << Qt::Key_Clear << false << QStringLiteral("=") << result;
+    QTest::newRow("opted-in-AC") << Qt::Key_unknown << true << QStringLiteral("=") << result;
+    QTest::newRow("opted-in-Delete") << Qt::Key_Delete << true << QString() << pending;
+    QTest::newRow("opted-in-C") << Qt::Key_C << true << QStringLiteral("/0=") << error;
+    QTest::newRow("opted-in-Clear") << Qt::Key_Clear << true << QString() << pending;
+}
+
+void CalculatorWindowTest::resetAndCharacterDeletion()
+{
+    QFETCH(Qt::Key, resetKey);
+    QFETCH(bool, clearHistory);
+    QFETCH(QString, suffix);
+    QFETCH(QString, beforeReset);
+    const QTemporaryDir state;
+    QVERIFY(state.isValid());
+    sumshade::Session session(state.path());
+    sumshade::Tray* activeTray = nullptr;
     CalculatorWindow window(&session.calculator(), [&](calc::Key key) {
         QVERIFY(session.afterKey(key));
+        if (activeTray && key == calc::Key::Clear && session.clearSavedHistoryOnReset()) {
+            activeTray->refreshVisibleHistory();
+        }
     });
+    window.showAtStartup(false);
+    sumshade::Tray tray(window, QSystemTrayIcon::isSystemTrayAvailable,
+                        [&] { return session.recentHistory(); }, session.clearSavedHistoryOnReset(),
+                        [&](bool enabled) { QVERIFY(session.setClearSavedHistoryOnReset(enabled)); });
+    activeTray = &tray;
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* display = window.findChild<QLineEdit*>(QStringLiteral("display"));
+    auto* ac = findButton(window, QStringLiteral("AC"));
+    auto* backspace = findButton(window, QStringLiteral("⌫"));
+    auto* icon = tray.findChild<QSystemTrayIcon*>();
+    QVERIFY(display && ac && backspace && icon && icon->contextMenu());
+    auto* menu = icon->contextMenu();
+    auto* option = clearHistoryAction(*menu);
+    const auto* historyAction = findAction(*menu, QStringLiteral("History"));
+    QVERIFY(option && historyAction && historyAction->menu());
+    auto* history = historyAction->menu();
+
+    QTest::keyClicks(display, QStringLiteral("2+3=7*889"));
+    QVERIFY(!option->isChecked());
+    if (clearHistory) {
+        option->trigger();
+        QVERIFY(option->isChecked());
+    }
+    QCOMPARE(display->text(), QStringLiteral("7*889"));
+    QCOMPARE(session.recentHistory().size(), 1);
+    QTest::keyClick(display, Qt::Key_Backspace);
+    QCOMPARE(display->text(), QStringLiteral("7*88"));
+    QCOMPARE(session.recentHistory().size(), 1);
+    QTest::mouseClick(backspace, Qt::LeftButton);
+    QCOMPARE(display->text(), QStringLiteral("7*8"));
+    QCOMPARE(session.recentHistory().size(), 1);
+    QTest::keyClicks(display, suffix);
+    QCOMPARE(display->text(), beforeReset);
+    QStringList expectedHistory{QStringLiteral("2+3 = 5")};
+    if (suffix == QStringLiteral("=")) {
+        expectedHistory.prepend(QStringLiteral("7*8 = 56"));
+    }
+
+    const auto checkMenu = [&](const QStringList& entries) {
+        const auto actions = history->actions();
+        if (entries.isEmpty()) {
+            QCOMPARE(actions.size(), 1);
+            QCOMPARE(actions.first()->text(), QStringLiteral("No recent results"));
+            QVERIFY(!actions.first()->isEnabled());
+        } else {
+            QCOMPARE(actions.size(), entries.size());
+            for (qsizetype i = 0; i < entries.size(); ++i) {
+                QCOMPARE(actions.at(i)->text(), entries.at(i));
+                QVERIFY(actions.at(i)->isEnabled());
+            }
+        }
+    };
+    menu->popup(QPoint(0, 0));
+    history->popup(QPoint(menu->width(), 0));
+    checkMenu(expectedHistory);
+    // Target the widget directly offscreen while the History submenu is open.
+    if (resetKey == Qt::Key_unknown) {
+        QTest::mouseClick(ac, Qt::LeftButton);
+    } else {
+        QTest::keyClick(display, resetKey);
+    }
+    QCOMPARE(display->text(), QStringLiteral("0"));
+    if (clearHistory) {
+        expectedHistory.clear();
+    }
+    QVERIFY(history->isVisible());
+    checkMenu(expectedHistory);
+    history->hide();
+    history->popup(QPoint(menu->width(), 0));
+    checkMenu(expectedHistory);
+    history->hide();
+    menu->hide();
+
+    sumshade::Session restored(state.path());
+    QVERIFY(restored.load());
+    QCOMPARE(restored.clearSavedHistoryOnReset(), clearHistory);
+    QCOMPARE(restored.calculator().calculationDisplay(), "0");
+    QCOMPARE(restored.recentHistory().size(), expectedHistory.size());
+    for (qsizetype i = 0; i < restored.recentHistory().size(); ++i) {
+        const auto& entry = restored.recentHistory().at(restored.recentHistory().size() - i - 1);
+        QVERIFY(entry.expression);
+        QCOMPARE(*entry.expression + QStringLiteral(" = ") + entry.result, expectedHistory.at(i));
+    }
+}
+
+void CalculatorWindowTest::simulatedTrayAbout()
+{
+    CalculatorWindow window;
     window.showAtStartup();
     sumshade::Tray tray(window, [] { return true; }); // Simulated host.
     auto* icon = tray.findChild<QSystemTrayIcon*>();
@@ -654,12 +820,6 @@ void CalculatorWindowTest::simulatedTrayMenuDialogs()
     QVERIFY(recent[0]->isVisible() && !recent[0]->isEnabled());
     history->hide();
     menu->hide();
-    QTest::keyClicks(display, QStringLiteral("2+"));
-    QFile stateFile(QDir(statePath).filePath(QStringLiteral("session.json")));
-    QVERIFY(stateFile.open(QIODevice::ReadOnly));
-    const auto saved = stateFile.readAll();
-    QVERIFY(!saved.isEmpty());
-    stateFile.close();
     QTest::keyClick(display, Qt::Key_Escape);
     QVERIFY(!window.isVisible());
 
@@ -673,25 +833,6 @@ void CalculatorWindowTest::simulatedTrayMenuDialogs()
         }
         return nullptr;
     };
-    actions[1]->trigger();
-    auto* dialog = visibleDialog();
-    QVERIFY(dialog);
-    QCOMPARE(dialog->windowTitle(), QStringLiteral("Configuration"));
-    const auto textName = QStringLiteral("trayInformationText");
-    const auto linkName = QStringLiteral("repositoryLink");
-    auto* label = dialog->findChild<QLabel*>(textName);
-    auto* link = dialog->findChild<QLabel*>(linkName);
-    QVERIFY(label && link && !link->isVisible());
-    QCOMPARE(label->text(), QStringLiteral("Sumshade does not have configurable settings yet."));
-    QVERIFY(!dialog->testAttribute(Qt::WA_QuitOnClose));
-    QVERIFY(dialog->close());
-    QVERIFY(!window.isVisible());
-    QCOMPARE(display->text(), QStringLiteral("2+"));
-    QVERIFY(stateFile.open(QIODevice::ReadOnly));
-    QCOMPARE(stateFile.readAll(), saved);
-    QVERIFY(QDir(configPath).entryList(QDir::AllEntries | QDir::Hidden | QDir::System |
-                                      QDir::NoDotAndDotDot).isEmpty());
-
     // Intercept the OS browser handoff; verify no URL is opened until the
     // user activates the link. No external browser or network is needed.
     browserUrl_.clear();
@@ -700,11 +841,12 @@ void CalculatorWindowTest::simulatedTrayMenuDialogs()
         QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
     });
     actions[0]->trigger();
-    dialog = visibleDialog();
+    auto* dialog = visibleDialog();
     QVERIFY(dialog);
+    QVERIFY(!dialog->testAttribute(Qt::WA_QuitOnClose));
     QCOMPARE(dialog->windowTitle(), QStringLiteral("About Sumshade"));
-    label = dialog->findChild<QLabel*>(textName);
-    link = dialog->findChild<QLabel*>(linkName);
+    auto* label = dialog->findChild<QLabel*>(QStringLiteral("trayInformationText"));
+    auto* link = dialog->findChild<QLabel*>(QStringLiteral("repositoryLink"));
     QVERIFY(label && link && link->isVisible());
     const auto version = qEnvironmentVariable("EXPECTED_SUMSHADE_BUILD_VERSION");
     const auto build = version.isEmpty() ? QStringLiteral("Development build")
