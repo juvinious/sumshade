@@ -249,7 +249,7 @@ import sys
 from pathlib import Path
 
 try:
-    saved = json.loads((Path(os.environ['XDG_STATE_HOME']) / 'quickcalc/session.json').read_text())
+    saved = json.loads((Path(os.environ['XDG_STATE_HOME']) / 'sumshade/session.json').read_text())
 except FileNotFoundError:
     sys.exit(1)
 calc = saved['calculator']
