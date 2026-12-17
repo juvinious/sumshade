@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <locale>
 #include <sstream>
+#include <utility>
 
 namespace calc {
 namespace {
@@ -42,62 +43,104 @@ bool validEntry(const std::string& text) {
     return true;
 }
 
+// Entries have already been limited to valid decimal text of at most 15 digits.
+long double parseEntry(const std::string& text) {
+    std::istringstream input(text);
+    input.imbue(std::locale::classic());
+    long double operand = 0;
+    input >> operand;
+    return operand;
+}
+
+using Operation = Calculator::Operation;
+
+char operationSymbol(Operation operation) {
+    switch (operation) {
+    case Operation::Add: return '+';
+    case Operation::Subtract: return '-';
+    case Operation::Multiply: return '*';
+    case Operation::Divide: return '/';
+    default: return '\0';
+    }
+}
+
+bool applyOperation(long double& left, Operation operation, long double right) {
+    switch (operation) {
+    case Operation::None:
+        left = right;
+        break;
+    case Operation::Add:
+        left += right;
+        break;
+    case Operation::Subtract:
+        left -= right;
+        break;
+    case Operation::Multiply:
+        left *= right;
+        break;
+    case Operation::Divide:
+        if (right == 0) {
+            return false;
+        }
+        left /= right;
+        break;
+    }
+    return std::isfinite(left);
+}
+
 } // namespace
 
 std::string Calculator::calculationDisplay() const {
-    if (pending_ == Operation::None) {
+    if (prefix_.empty()) {
         return display_;
     }
 
-    // While awaiting an operand, display_ already holds the formatted left value.
-    const bool hasRightEntry = state_ == State::Entry;
-    std::string text = hasRightEntry ? formatValue(value_) : display_;
-    switch (pending_) {
-    case Operation::None:
-        break;
-    case Operation::Add:
-        text += '+';
-        break;
-    case Operation::Subtract:
-        text += '-';
-        break;
-    case Operation::Multiply:
-        text += '*';
-        break;
-    case Operation::Divide:
-        text += '/';
-        break;
+    std::string text;
+    for (const auto& operand : prefix_) {
+        text += operand.text;
+        text += operationSymbol(operand.followedBy);
     }
-    if (hasRightEntry) {
+    if (state_ == State::Entry) {
         text += display_;
     }
     return text;
 }
 
 Calculator::Snapshot Calculator::snapshot() const {
-    return {state_, pending_, display_, value_};
+    return {state_, prefix_.empty() ? Operation::None : prefix_.back().followedBy,
+            display_, value_, prefix_};
 }
 
 bool Calculator::restore(const Snapshot& snapshot) {
-    if (!std::isfinite(snapshot.value)) {
+    const bool pending = snapshot.pending != Operation::None;
+    if (!std::isfinite(snapshot.value) || (pending && !operationSymbol(snapshot.pending))) {
         return false;
     }
-    switch (snapshot.pending) {
-    case Operation::None:
-    case Operation::Add:
-    case Operation::Subtract:
-    case Operation::Multiply:
-    case Operation::Divide:
-        break;
-    default:
-        return false;
+
+    const auto& prefix = snapshot.prefix;
+    if (!prefix.empty()) {
+        const auto& first = prefix.front().text;
+        if (!pending || prefix.back().followedBy != snapshot.pending ||
+            (first != formatValue(snapshot.value) &&
+             (!validEntry(first) || parseEntry(first) != snapshot.value))) {
+            return false;
+        }
+        for (std::size_t i = 0; i < prefix.size(); ++i) {
+            if (!operationSymbol(prefix[i].followedBy) || (i != 0 && !validEntry(prefix[i].text))) {
+                return false;
+            }
+        }
     }
 
     switch (snapshot.state) {
     case State::Value:
+        if (pending || snapshot.display != formatValue(snapshot.value)) {
+            return false;
+        }
+        break;
     case State::AwaitingOperand:
-        if ((snapshot.state == State::Value) != (snapshot.pending == Operation::None) ||
-            snapshot.display != formatValue(snapshot.value)) {
+        if (!pending || snapshot.display != (prefix.empty() ? formatValue(snapshot.value)
+                                                             : prefix.back().text)) {
             return false;
         }
         break;
@@ -107,8 +150,7 @@ bool Calculator::restore(const Snapshot& snapshot) {
         }
         break;
     case State::Error:
-        if (snapshot.pending != Operation::None || snapshot.display != "Error" ||
-            snapshot.value != 0) {
+        if (pending || snapshot.display != "Error" || snapshot.value != 0) {
             return false;
         }
         break;
@@ -116,16 +158,20 @@ bool Calculator::restore(const Snapshot& snapshot) {
         return false;
     }
 
+    auto restoredPrefix = prefix;
+    if (restoredPrefix.empty() && pending) {
+        restoredPrefix.push_back({formatValue(snapshot.value), snapshot.pending});
+    }
     display_ = snapshot.display;
     state_ = snapshot.state;
-    pending_ = snapshot.pending;
     value_ = snapshot.value;
-    completedCalculation_ = false;
+    prefix_ = std::move(restoredPrefix);
+    completion_.reset();
     return true;
 }
 
 void Calculator::press(Key key) {
-    completedCalculation_ = false;
+    completion_.reset();
     if (key == Key::Clear) {
         *this = Calculator{};
         return;
@@ -168,10 +214,9 @@ void Calculator::press(Key key) {
         break;
     case Key::Equals:
         if (state_ == State::Entry) {
-            finishEntry();
+            evaluate();
         } else if (state_ == State::AwaitingOperand) {
-            pending_ = Operation::None;
-            state_ = State::Value;
+            cancelTrailingOperation();
         }
         break;
     case Key::Backspace:
@@ -189,6 +234,9 @@ void Calculator::press(Key key) {
 
 void Calculator::beginEntry() {
     if (state_ != State::Entry) {
+        if (state_ == State::Value) {
+            value_ = 0;
+        }
         display_ = "0";
         state_ = State::Entry;
     }
@@ -208,61 +256,74 @@ void Calculator::appendDigit(char digit) {
 }
 
 void Calculator::selectOperation(Operation operation) {
-    if (state_ == State::Entry) {
-        finishEntry();
+    if (state_ == State::AwaitingOperand) {
+        prefix_.back().followedBy = operation;
+        return;
     }
-    if (state_ != State::Error) {
-        pending_ = operation;
-        state_ = State::AwaitingOperand;
+    if (prefix_.empty() && state_ == State::Entry) {
+        value_ = parseEntry(display_);
+    }
+    prefix_.push_back({display_, operation});
+    state_ = State::AwaitingOperand;
+}
+
+void Calculator::cancelTrailingOperation() {
+    prefix_.pop_back();
+    if (prefix_.empty()) {
+        display_ = formatValue(value_);
+        state_ = State::Value;
+    } else {
+        state_ = State::Entry;
     }
 }
 
-void Calculator::finishEntry() {
-    std::istringstream input(display_);
-    input.imbue(std::locale::classic());
-    long double operand = 0;
-    if (!(input >> operand)) {
-        setError();
+void Calculator::evaluate() {
+    if (prefix_.empty()) {
+        value_ = parseEntry(display_);
+        display_ = formatValue(value_);
+        state_ = State::Value;
         return;
     }
 
-    switch (pending_) {
-    case Operation::None:
-        value_ = operand;
-        break;
-    case Operation::Add:
-        value_ += operand;
-        break;
-    case Operation::Subtract:
-        value_ -= operand;
-        break;
-    case Operation::Multiply:
-        value_ *= operand;
-        break;
-    case Operation::Divide:
-        if (operand == 0) {
-            setError();
-            return;
+    // Fold each multiplicative term in input order, then fold the terms into
+    // the total in input order. Keep full precision until formatting the result.
+    long double total = 0;
+    long double term = value_;
+    Operation additive = Operation::None;
+    for (std::size_t i = 0; i < prefix_.size(); ++i) {
+        const auto operation = prefix_[i].followedBy;
+        const auto right = parseEntry(i + 1 < prefix_.size() ? prefix_[i + 1].text : display_);
+        if (operation == Operation::Multiply || operation == Operation::Divide) {
+            if (!applyOperation(term, operation, right)) {
+                setError();
+                return;
+            }
+        } else {
+            if (!applyOperation(total, additive, term)) {
+                setError();
+                return;
+            }
+            additive = operation;
+            term = right;
         }
-        value_ /= operand;
-        break;
     }
-
-    if (!std::isfinite(value_)) {
+    if (!applyOperation(total, additive, term)) {
         setError();
         return;
     }
-    display_ = formatValue(value_);
-    completedCalculation_ = pending_ != Operation::None;
-    pending_ = Operation::None;
+
+    completion_ = Completion{calculationDisplay(), formatValue(total)};
+    display_ = completion_->result;
+    value_ = total;
+    prefix_.clear();
     state_ = State::Value;
 }
 
 void Calculator::setError() {
     display_ = "Error";
-    pending_ = Operation::None;
+    prefix_.clear();
     state_ = State::Error;
-    value_ = 0; // There is no usable accumulator in the error state.
+    value_ = 0;
 }
 
 } // namespace calc

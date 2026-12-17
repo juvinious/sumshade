@@ -93,8 +93,16 @@ void testEntryEditing() {
 }
 
 void testOperationSequencing() {
-    expect("evaluate from left to right",
-           {K::Digit2, K::Add, K::Digit3, K::Multiply, K::Digit4, K::Equals}, "20");
+    expect("multiplication precedes addition",
+           {K::Digit2, K::Add, K::Digit3, K::Multiply, K::Digit4, K::Equals}, "14");
+    expect("division precedes subtraction",
+           {K::Digit9, K::Subtract, K::Digit8, K::Divide, K::Digit2, K::Equals}, "5");
+    expect("subtraction associates left to right",
+           {K::Digit2, K::Digit0, K::Subtract, K::Digit5, K::Subtract, K::Digit3, K::Equals}, "12");
+    expect("division associates left to right",
+           {K::Digit4, K::Digit8, K::Divide, K::Digit4, K::Divide, K::Digit2, K::Equals}, "6");
+    expect("division and multiplication have equal precedence",
+           {K::Digit2, K::Digit4, K::Divide, K::Digit4, K::Multiply, K::Digit2, K::Equals}, "12");
     expect("replace a pending operator",
            {K::Digit2, K::Multiply, K::Add, K::Digit3, K::Equals}, "5");
 
@@ -116,37 +124,53 @@ void testOperationSequencing() {
            {K::Multiply, K::Digit3, K::Equals}, "1");
 }
 
+void check(bool condition, const char* label) {
+    if (!condition) {
+        ++failures;
+        std::cerr << label << '\n';
+    }
+}
+
+void expectCompletion(const Calculator& calculator, const char* expression, const char* result) {
+    const auto& completion = calculator.completion();
+    check(calculator.completedCalculation() && completion &&
+              completion->expression == expression && completion->result == result,
+          "completion must contain the exact expression and formatted result");
+}
+
 void testClearAndErrors() {
     Calculator calculator;
-    expectCalculation(calculator, "clear discards both operands and the operator",
-                      {K::Digit8, K::Multiply, K::Digit9, K::Decimal, K::Clear}, "0", "0");
+    expectCalculation(calculator, "clear discards the entire expression",
+                      {K::Digit8, K::Multiply, K::Digit9, K::Add, K::Digit1, K::Decimal, K::Clear},
+                      "0", "0");
+    check(calculator.snapshot().prefix.empty() && !calculator.completion(),
+          "clear discards buffered operands and does not complete a calculation");
     expect(calculator, "equals after clear uses only new entry", {K::Digit4, K::Equals}, "4");
-    expectCalculation(calculator, "division by decimal zero",
-                      {K::Divide, K::Digit0, K::Decimal, K::Digit0, K::Equals}, "Error", "Error");
+    expectCalculation(calculator, "division by zero remains editable before equals",
+                      {K::Divide, K::Digit0, K::Decimal, K::Digit0, K::Add, K::Digit2},
+                      "2", "4/0.0+2");
+    check(!calculator.completion(), "chaining after zero divisor does not evaluate");
+    expectCalculation(calculator, "division by zero on equals", {K::Equals}, "Error", "Error");
+    check(calculator.snapshot().prefix.empty() && !calculator.completion(),
+          "failure discards buffered operands and does not complete a calculation");
     expect(calculator, "error persists until clear", {K::Backspace, K::Digit3, K::Add}, "Error");
     expect(calculator, "clear recovers from division by zero", {K::Clear}, "0");
     expect(calculator, "fresh calculation after recovery",
            {K::Digit6, K::Divide, K::Digit3, K::Equals}, "2");
-    expect(calculator, "division by zero when chaining", {K::Divide, K::Digit0, K::Add}, "Error");
-    expect(calculator, "clear discards failed chain", {K::Clear, K::Digit3, K::Equals}, "3");
+    expectCompletion(calculator, "6/3", "2");
 
-    // Multiply by 10^14 until the result exceeds long double's range.
+    // Buffer enough factors of 10^14 to exceed long double's range on Equals.
     for (int i = 0; i <= std::numeric_limits<long double>::max_exponent10 / 14; ++i) {
         calculator.press(K::Multiply);
         calculator.press(K::Digit1);
         for (int j = 0; j < 14; ++j) {
             calculator.press(K::Digit0);
         }
-        calculator.press(K::Equals);
     }
-    expect(calculator, "numeric overflow", {}, "Error");
-}
-
-void check(bool condition, const char* label) {
-    if (!condition) {
-        ++failures;
-        std::cerr << label << '\n';
-    }
+    expect(calculator, "overflowing chain before equals", {}, "100000000000000");
+    check(!calculator.completion(), "overflowing chain must not complete on an operator");
+    expect(calculator, "numeric overflow on equals", {K::Equals}, "Error");
+    check(!calculator.completion(), "overflow does not complete a calculation");
 }
 
 void testCalculationDisplay() {
@@ -163,20 +187,44 @@ void testCalculationDisplay() {
     expectCalculation(calculator, "backspace the trailing zero", {K::Backspace}, "3.", "2+3.");
     expectCalculation(calculator, "backspace the decimal", {K::Backspace}, "3", "2+3");
     expectCalculation(calculator, "backspace the last digit", {K::Backspace}, "0", "2+0");
-    expectCalculation(calculator, "chaining uses the intermediate result",
-                      {K::Digit3, K::Multiply}, "5", "5*");
-    check(calculator.completedCalculation(), "displaying a chain preserves completion");
-    expectCalculation(calculator, "typing after chaining", {K::Digit4}, "4", "5*4");
-    expectCalculation(calculator, "equals shows the left-to-right result", {K::Equals},
-                      "20", "20");
-    check(calculator.completedCalculation(), "displaying a result preserves completion");
-    expectCalculation(calculator, "division awaiting an operand", {K::Divide}, "20", "20/");
+    expectCalculation(calculator, "append a second operator without evaluating",
+                      {K::Digit3, K::Multiply}, "3", "2+3*");
     expectCalculation(calculator, "backspace while awaiting an operand", {K::Backspace},
-                      "20", "20/");
-    expectCalculation(calculator, "replace division with subtraction", {K::Subtract},
-                      "20", "20-");
-    expectCalculation(calculator, "equals cancels an operator without a right operand",
-                      {K::Equals}, "20", "20");
+                      "3", "2+3*");
+    expectCalculation(calculator, "replace only the trailing operator", {K::Divide},
+                      "3", "2+3/");
+    expectCalculation(calculator, "equals cancels only the trailing operator",
+                      {K::Equals}, "3", "2+3");
+    check(!calculator.completion(), "incomplete expression does not evaluate on equals");
+    expectCalculation(calculator, "continue editing after cancellation",
+                      {K::Backspace, K::Digit4}, "4", "2+4");
+    expectCalculation(calculator, "evaluate the edited expression", {K::Equals}, "6", "6");
+    expectCompletion(calculator, "2+4", "6");
+}
+
+void testFullExpression() {
+    Calculator calculator;
+    constexpr struct {
+        K key;
+        const char* operand;
+        const char* expression;
+    } input[] = {
+        {K::Digit5, "5", "5"},
+        {K::Add, "5", "5+"},
+        {K::Digit5, "5", "5+5"},
+        {K::Add, "5", "5+5+"},
+        {K::Digit2, "2", "5+5+2"},
+        {K::Digit0, "20", "5+5+20"},
+        {K::Multiply, "20", "5+5+20*"},
+        {K::Digit3, "3", "5+5+20*3"},
+        {K::Digit0, "30", "5+5+20*30"},
+    };
+    for (const auto& step : input) {
+        expectCalculation(calculator, step.expression, {step.key}, step.operand, step.expression);
+        check(!calculator.completion(), "input before equals does not complete a calculation");
+    }
+    expectCalculation(calculator, "evaluate the full expression", {K::Equals}, "610", "610");
+    expectCompletion(calculator, "5+5+20*30", "610");
 }
 
 void testSnapshot() {
@@ -206,8 +254,16 @@ void testSnapshot() {
     check(restored.restore(unfinished), "valid unfinished snapshot restores");
     expectCalculation(restored, "restores the operation with its trailing decimal", {},
                       "3.", "0.333333333333333*3.");
-    expectCalculation(restored, "restores the unrounded accumulator and pending operation",
+    expectCalculation(restored, "restores the unrounded first operand and pending operation",
                       {K::Equals}, "1", "1");
+    expectCompletion(restored, "0.333333333333333*3.", "1");
+
+    Calculator legacy;
+    check(legacy.restore({State::Entry, Operation::Multiply, "3.", unfinished.value}),
+          "legacy single-operation snapshot restores without a prefix");
+    expectCalculation(legacy, "restores the legacy full expression", {},
+                      "3.", "0.333333333333333*3.");
+    expect(legacy, "legacy snapshot also retains full numeric precision", {K::Equals}, "1");
 
     const auto result = restored.snapshot();
     const Calculator::Snapshot invalid[] = {
@@ -228,7 +284,61 @@ void testSnapshot() {
         check(!restored.restore(snapshot), "rejects an invalid calculator snapshot");
     }
     expect(restored, "invalid restore leaves calculator unchanged", {}, "1");
-    check(restored.snapshot().value == result.value, "invalid restore leaves accumulator unchanged");
+    check(restored.snapshot().value == result.value, "invalid restore leaves result value unchanged");
+    expectCompletion(restored, "0.333333333333333*3.", "1");
+}
+
+void testBufferedSnapshot() {
+    using State = Calculator::State;
+    using Operation = Calculator::Operation;
+
+    Calculator calculator;
+    expectCalculation(calculator, "pending expression preserves operand formatting",
+                      {K::Digit5, K::Decimal, K::Digit0, K::Add,
+                       K::Digit2, K::Decimal, K::Digit0, K::Digit0, K::Multiply},
+                      "2.00", "5.0+2.00*");
+    const auto awaiting = calculator.snapshot();
+    check(awaiting.state == State::AwaitingOperand && awaiting.pending == Operation::Multiply &&
+              awaiting.value == 5 && awaiting.prefix.size() == 2 &&
+              awaiting.prefix[0].text == "5.0" && awaiting.prefix[0].followedBy == Operation::Add &&
+              awaiting.prefix[1].text == "2.00" && awaiting.prefix[1].followedBy == Operation::Multiply,
+          "snapshot retains the exact text, order, and operators of the pending operands");
+    calculator.press(K::Clear);
+    check(calculator.restore(awaiting), "restore full expression ending in an operator");
+    expectCalculation(calculator, "restored expression can be extended",
+                      {K::Digit4, K::Decimal}, "4.", "5.0+2.00*4.");
+    const auto editing = calculator.snapshot();
+
+    Calculator resumed;
+    check(resumed.restore(editing), "restore full expression including the active entry");
+    expectCalculation(resumed, "restored entry keeps its trailing point", {}, "4.", "5.0+2.00*4.");
+    check(!resumed.completion(), "restoring a pending expression does not evaluate it");
+
+    auto malformed = editing;
+    malformed.prefix.front().text = "5+1";
+    check(!resumed.restore(malformed), "reject embedded operators in buffered operand text");
+    malformed = editing;
+    malformed.prefix.front().text = "4.0";
+    check(!resumed.restore(malformed), "reject first operand text inconsistent with numeric value");
+    malformed = editing;
+    malformed.prefix.back().text = "2.00e1";
+    check(!resumed.restore(malformed), "reject non-entry spelling in later buffered operands");
+    malformed = editing;
+    malformed.prefix.front().followedBy = Operation::None;
+    check(!resumed.restore(malformed), "reject a buffered operand without a following operator");
+    malformed = editing;
+    malformed.pending = Operation::Divide;
+    check(!resumed.restore(malformed), "reject pending operator inconsistent with prefix");
+    malformed = awaiting;
+    malformed.display = "3";
+    check(!resumed.restore(malformed), "reject awaiting display inconsistent with final operand");
+    expectCalculation(resumed, "invalid snapshots leave restored expression intact", {},
+                      "4.", "5.0+2.00*4.");
+
+    expectCalculation(resumed, "evaluate restored expression", {K::Equals}, "13", "13");
+    expectCompletion(resumed, "5.0+2.00*4.", "13");
+    check(resumed.restore(resumed.snapshot()) && !resumed.completion(),
+          "successful restoration clears the prior completion");
 }
 
 void testCompletedCalculation() {
@@ -237,21 +347,32 @@ void testCompletedCalculation() {
     check(!calculator.completedCalculation(), "bare entry isn't a calculation");
     expect(calculator, "cancel pending operator", {K::Add, K::Equals}, "2");
     check(!calculator.completedCalculation(), "canceled operator isn't a calculation");
-    expect(calculator, "evaluate while chaining", {K::Multiply, K::Digit3, K::Add}, "6");
-    check(calculator.completedCalculation(), "chaining reports completed multiplication");
-    expect(calculator, "add zero to an existing result", {K::Digit0, K::Equals}, "6");
-    check(calculator.completedCalculation(),
-          "a successful binary operation can leave the value unchanged");
+    expect(calculator, "add zero to an existing result", {K::Add, K::Digit0, K::Equals}, "2");
+    expectCompletion(calculator, "2+0", "2");
+    expect(calculator, "repeat equals", {K::Equals}, "2");
+    check(!calculator.completion(), "completion notification applies only to the last press");
+    expect(calculator, "complete a new expression", {K::Multiply, K::Digit3, K::Equals}, "6");
+    expectCompletion(calculator, "2*3", "6");
+    expectCalculation(calculator, "operator starts from prior result", {K::Multiply}, "6", "6*");
+    check(!calculator.completion(), "operator clears a prior completion");
+    expect(calculator, "complete another expression", {K::Digit2, K::Equals}, "12");
+    expectCompletion(calculator, "6*2", "12");
+    expect(calculator, "clear after success", {K::Clear}, "0");
+    check(!calculator.completion(), "clear discards a prior completion");
+}
 
-    Calculator restored;
-    check(restored.restore(calculator.snapshot()) && !restored.completedCalculation(),
-          "restore does not report a new calculation");
-    expect(calculator, "repeat equals", {K::Equals}, "6");
-    check(!calculator.completedCalculation(), "completion notification applies only to the last press");
-    expect(calculator, "fail while chaining", {K::Divide, K::Digit0, K::Add}, "Error");
-    check(!calculator.completedCalculation(), "failed arithmetic isn't a calculation");
-    expect(calculator, "clear after error", {K::Clear}, "0");
-    check(!calculator.completedCalculation(), "clear isn't a calculation");
+void testCompletionFormatting() {
+    Calculator calculator;
+    expect(calculator, "scientific notation for a small result",
+           {K::Digit1, K::Divide, K::Digit1, K::Digit0, K::Digit0, K::Digit0,
+            K::Digit0, K::Digit0, K::Equals}, "1e-05");
+    expectCompletion(calculator, "1/100000", "1e-05");
+    expectCalculation(calculator, "reuse a scientific result without splitting the exponent",
+                      {K::Multiply, K::Digit2, K::Subtract, K::Digit1}, "1", "1e-05*2-1");
+    expect(calculator, "evaluate with the scientific first operand", {K::Equals}, "-0.99998");
+    expectCompletion(calculator, "1e-05*2-1", "-0.99998");
+    expect(calculator, "continue from a negative result", {K::Multiply, K::Digit0, K::Equals}, "0");
+    expectCompletion(calculator, "-0.99998*0", "0");
 }
 
 class CommaDecimal : public std::numpunct<char> {
@@ -277,8 +398,11 @@ int main() {
     testOperationSequencing();
     testClearAndErrors();
     testCalculationDisplay();
+    testFullExpression();
     testSnapshot();
+    testBufferedSnapshot();
     testCompletedCalculation();
+    testCompletionFormatting();
     testLocaleIndependence();
     if (failures != 0) {
         std::cerr << failures << " calculator check(s) failed\n";
