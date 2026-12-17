@@ -2,7 +2,22 @@
 
 ## Launch from a desktop shortcut
 
-Sumshade does not register a global hotkey or provide a `.desktop` file. To launch it from a shortcut, create a custom keyboard shortcut in your desktop settings that runs the absolute path to `build/sumshade`. Quote the path if it contains spaces. If you already have a QuickCalc shortcut, launcher, or window rule, see [what to update](migration.md#update-shortcuts-launchers-and-window-rules).
+Sumshade does not register a global hotkey or provide a `.desktop` file. To launch it from a shortcut, create a custom keyboard shortcut in your desktop settings that runs the absolute path to `build/sumshade`. Quote the path if it contains spaces.
+
+If you create a desktop launcher, name the file `sumshade.desktop`, set `Name=Sumshade`, and point `Exec=` at the absolute path to the executable. If you use `StartupWMClass=` for X11 window grouping, set it to `sumshade`.
+
+## Match Sumshade in window rules
+
+Use the fields your compositor or window manager supports. These are the default identifiers without desktop or Qt overrides (verified with Qt 6.10.2):
+
+| Match | Value |
+| --- | --- |
+| Window title (X11, XWayland, and native Wayland) | `Sumshade` |
+| Native Wayland `xdg-shell` app ID | `sumshade` |
+| X11 or XWayland `WM_CLASS` (instance, class) | `"sumshade", "sumshade"` |
+| X11 or XWayland `_GTK_APPLICATION_ID` and `_KDE_NET_WM_DESKTOP_FILE` | `sumshade` |
+
+For rules that match an executable, use `sumshade` or its absolute path, as required by the rule.
 
 ## System tray
 
