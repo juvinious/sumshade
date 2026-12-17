@@ -4,6 +4,7 @@ set -Eeuo pipefail
 
 scratch=${1:?expected private scratch directory}/desktop
 app=${2:?expected production executable}
+umask 077
 mkdir -m 700 "$scratch"
 cd "$scratch"
 
@@ -66,6 +67,9 @@ number=$(<display)
 export DISPLAY=":$number"
 xauth add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$cookie"
 xwininfo -root >/dev/null
+if XAUTHORITY=/dev/null xwininfo -root >/dev/null 2>&1; then
+    fail 'private Xvfb accepted an unauthenticated connection'
+fi
 
 # Use the real host, not a test selection owner or a synthetic Qt activation.
 # No WM/compositor is started, so this desktop only exercises the compact mode.
@@ -107,15 +111,11 @@ children+=("$!")
 await 'overlapping sentinel did not map' visible --name '^Tray raise sentinel$'
 sentinel=$found
 
-"$app" -platform xcb > sumshade.log 2>&1 &
-app_pid=$!
-children+=("$app_pid")
 calculator_visible() { visible --all --pid "$app_pid" --name '^Sumshade$'; }
 calculator_hidden() {
     ! xdotool search --maxdepth 1 --onlyvisible --all --pid "$app_pid" --name '^Sumshade$' >/dev/null 2>&1
 }
-await 'ordinary startup did not display one calculator (check Qt xcb plugin)' calculator_visible
-calculator=$found
+app_stopped() { ! kill -0 "$app_pid" 2>/dev/null; }
 
 icon_docked() {
     local tree id
@@ -128,7 +128,15 @@ icon_docked() {
     done < <(awk '$1 ~ /^0x[0-9a-f]+$/ { print $1 }' <<< "$tree")
     return 1
 }
-await 'no visible XEmbed icon docked inside stalonetray' icon_docked
+start_app() {
+    "$app" -platform xcb > "$1" 2>&1 &
+    app_pid=$!
+    children+=("$app_pid")
+    await 'ordinary startup did not display one calculator (check Qt xcb plugin)' calculator_visible
+    calculator=$found
+    await 'no visible XEmbed icon docked inside stalonetray' icon_docked
+}
+start_app sumshade.log
 
 size() { xwininfo -id "$1" | awk '/ Width:/ {w=$NF} / Height:/ {h=$NF} END {if (w && h) print w,h; else exit 1}'; }
 center_click() {
@@ -160,22 +168,30 @@ focus_display() {
     (( w < 1024 && h < 768 )) || fail 'expected the compact calculator on uncomposited Xvfb'
     xdotool windowfocus "$calculator" mousemove --window "$calculator" "$((w/2))" 74 click 1
 }
+clipboard_is() {
+    # Compare bytes, including any unexpected trailing newlines.
+    timeout 1s xclip -selection clipboard -out > clipboard.actual 2>/dev/null &&
+        cmp -s clipboard.actual <(printf '%s' "$1")
+}
 copy_is() {
-    local text
-    xdotool key ctrl+a ctrl+c || return 1
-    text=$(timeout 1s xclip -selection clipboard -out 2>/dev/null) && [[ $text == "$1" ]]
+    xdotool key ctrl+a ctrl+c && clipboard_is "$1"
+}
+hide_calculator() {
+    xdotool key Escape
+    await 'Escape did not hide the calculator' calculator_hidden
+    if app_stopped; then fail 'Escape exited despite the real tray host'; fi
+}
+reopen_calculator() {
+    center_click "$icon" 1
+    await 'single-click did not reopen one calculator from the tray' calculator_visible
+    calculator=$found
+    focus_display
 }
 focus_display
 xdotool key 7 plus 8 period
 await 'calculator did not display the pending expression 7+8.' copy_is '7+8.'
-xdotool key Escape
-await 'Escape did not hide the calculator' calculator_hidden
-app_stopped() { ! kill -0 "$app_pid" 2>/dev/null; }
-if app_stopped; then fail 'Escape exited despite the real tray host'; fi
-center_click "$icon" 1
-await 'single-click did not reopen one calculator from the tray' calculator_visible
-calculator=$found
-focus_display
+hide_calculator
+reopen_calculator
 await 'reopened calculator lost the pending expression' copy_is '7+8.'
 xdotool key 5
 await 'reopened calculator did not continue the same expression' copy_is '7+8.5'
@@ -183,24 +199,80 @@ xdotool key Return
 await 'reopened calculator did not evaluate to 15.5' copy_is '15.5'
 printf 'X11 tray: visible startup, single-click raise, Escape hide, and single-click reopen with live arithmetic passed.\n'
 
-menu_visible() {
-    local id
-    for id in $(xdotool search --maxdepth 1 --onlyvisible --pid "$app_pid" 2>/dev/null); do
-        if xprop -id "$id" _NET_WM_WINDOW_TYPE 2>/dev/null | grep -q '_NET_WM_WINDOW_TYPE_POPUP_MENU'; then
-            menu=$id
+popup_visible() {
+    local exclude=${1-} ids id
+    ids=$(xdotool search --maxdepth 1 --onlyvisible --pid "$app_pid" 2>/dev/null) || return 1
+    for id in $ids; do
+        if [[ $id != "$exclude" ]] &&
+            xprop -id "$id" _NET_WM_WINDOW_TYPE 2>/dev/null | grep -q '_NET_WM_WINDOW_TYPE_POPUP_MENU'; then
+            popup=$id
             return 0
         fi
     done
     return 1
 }
-menu_action() {
-    local row=$1 w h
+menus_closed() { ! popup_visible; }
+open_menu() {
+    if ! menus_closed; then fail 'a popup was still open before right-click'; fi
     center_click "$icon" 3
-    await 'right-click on the docked icon did not open a context menu' menu_visible
-    # Click the center of one of the three action rows. Derive the coordinates
-    # from the visible Qt popup, independent of its position on the screen.
-    read -r w h <<< "$(size "$menu")"
-    xdotool mousemove --window "$menu" "$((w/2))" "$(((2*row+1)*h/6))" click 1
+    await 'right-click on the docked icon did not open a context menu' popup_visible
+    menu=$popup
+    # Move off the icon so successive right clicks are not treated as a double click.
+    xdotool mousemove 100 700
+}
+open_history() {
+    open_menu
+    # The third action is History. Qt skips the separator when navigating.
+    # Right opens the submenu and selects its first enabled item, if any.
+    xdotool key Down Down Down Right
+    await 'History did not open a submenu' popup_visible "$menu"
+    submenu=$popup
+}
+
+clipboard_seed='clipboard before tray action'
+seed_clipboard() {
+    printf '%s' "$clipboard_seed" > clipboard.seed
+    xclip -selection clipboard -in -quiet clipboard.seed > clipboard-owner.log 2>&1 &
+    clipboard_owner=$!
+    children+=("$clipboard_owner")
+    await 'could not seed the private clipboard' clipboard_is "$clipboard_seed"
+}
+release_clipboard_seed() {
+    # The seed owner exits on ownership loss; stop it explicitly if still alive.
+    kill -TERM "$clipboard_owner" 2>/dev/null || true
+    wait "$clipboard_owner" 2>/dev/null || true
+    unset 'children[-1]'
+}
+copy_history() {
+    local row=$1 expected=$2 i visibility=calculator_visible
+    local -a keys=()
+    if calculator_hidden; then visibility=calculator_hidden; fi
+    seed_clipboard  # A stale display copy must not satisfy this assertion.
+    open_history
+    for ((i = 0; i < row; ++i)); do keys+=(Down); done
+    xdotool key "${keys[@]}" Return
+    await 'selecting a History item did not close the menus' menus_closed
+    await "History selection after $row Down key(s) did not copy exactly '$expected'" clipboard_is "$expected"
+    "$visibility" || fail 'copying tray history changed calculator visibility'
+    release_clipboard_seed
+}
+check_history() {
+    local i
+    local -a results=("$@")
+    for i in "${!results[@]}"; do copy_history "$i" "${results[i]}"; done
+    # Moving past the last item must wrap, not expose an older selectable result.
+    copy_history "${#results[@]}" "${results[0]}"
+}
+check_empty_history() {
+    local after=$1
+    seed_clipboard
+    open_history
+    center_click "$submenu" 1
+    viewable "$submenu" || fail "History was selectable after $after"
+    clipboard_is "$clipboard_seed" || fail "empty History changed the clipboard after $after"
+    xdotool mousemove 100 700 click 1  # Dismiss the popups without touching the calculator.
+    await 'empty History did not dismiss' menus_closed
+    release_clipboard_seed
 }
 check_dialog() {
     local title=$1 name=$2
@@ -214,12 +286,14 @@ check_dialog() {
 dialog_hidden() {
     ! xdotool search --maxdepth 1 --onlyvisible --all --pid "$app_pid" --name "$1" >/dev/null 2>&1
 }
-menu_action 0
+open_menu
+xdotool key Down Return
 check_dialog '[Aa]bout' About
 # Check durable state as well as the GUI; only the app uses these private trees.
 cp -R state state.before
 cp -R config config.before
-menu_action 1
+open_menu
+xdotool key Down Down Return
 check_dialog '[Cc]onfiguration' Configuration
 diff -r state.before state
 diff -r config.before config
@@ -228,12 +302,72 @@ calculator=$found
 focus_display
 await 'configuration changed the result' copy_is 15.5
 
-xdotool key Escape
-await 'Escape did not hide the calculator before Quit' calculator_hidden
-if app_stopped; then fail 'Escape exited before the Quit action'; fi
-menu_action 2
-await 'Quit did not exit the app' app_stopped
-wait "$app_pid" || fail 'Quit did not exit cleanly'
-unset 'children[-1]'
-if viewable "$icon"; then fail 'the tray icon remained visible after Quit'; fi
-printf 'X11 tray: right-click menu, About and Configuration dialogs, unchanged state, and Quit from the tray after Escape passed.\n'
+printf 'X11 tray: About and Configuration dialogs and unchanged state passed.\n'
+
+quit_from_tray() {
+    hide_calculator
+    open_menu
+    xdotool key Up Return  # Quit is the last action, below the separator.
+    await 'Quit did not exit the app' app_stopped
+    wait "$app_pid" || fail 'Quit did not exit cleanly'
+    unset 'children[-1]'
+    if viewable "$icon"; then fail 'the tray icon remained visible after Quit'; fi
+}
+
+# Copying when visible must not raise the calculator over another window.
+xdotool windowraise "$sentinel"
+await 'sentinel could not cover the calculator before tray copy' above "$sentinel" "$calculator"
+check_history 15.5
+above "$sentinel" "$calculator" || fail 'copying tray history raised the calculator'
+center_click "$icon" 1
+await 'single-click did not raise the calculator after tray copy' above "$calculator" "$sentinel"
+focus_display
+# Seven distinct completions including 15.5 above. Keep a decimal and a
+# negative result in the latest five so clipboard text is not just digits.
+xdotool key minus 2 0 Return asterisk 2 Return plus 1 0 Return slash 4 Return \
+    plus 2 Return asterisk 3 Return
+await 'calculator did not reach the seventh result' copy_is 6.75
+xdotool key minus 8 period
+await 'calculator did not display the pending expression 6.75-8.' copy_is '6.75-8.'
+hide_calculator
+check_history 6.75 2.25 0.25 1 -9
+reopen_calculator
+await 'copying tray history changed the pending expression' copy_is '6.75-8.'
+xdotool key 2 5 Return
+await 'reopened calculator did not finish the unchanged expression' copy_is -1.5
+printf 'X11 tray: capped newest-first copies and hidden pending expression passed.\n'
+
+# The result just completed must be present even though the app has not been
+# restarted and a division-by-zero error is now on the display.
+xdotool key slash 0 Return
+await 'division by zero did not display an error' copy_is Error
+latest=(-1.5 6.75 2.25 0.25 1)
+check_history "${latest[@]}"
+focus_display
+await 'tray copy changed the error display' copy_is Error
+quit_from_tray
+
+start_app restarted.log
+check_history "${latest[@]}"
+await 'calculator was not visible after checking restored history' calculator_visible
+focus_display
+await 'restart did not restore the error display' copy_is Error
+printf 'X11 tray: live history, error exclusion, and restart restore passed.\n'
+
+read -r width height <<< "$(size "$calculator")"
+# Click AC in the upper-left keypad cell (five 46px rows, 8px gaps, 14px bottom margin).
+xdotool mousemove --window "$calculator" "$((width/8))" "$((height - 14 - 4*54 - 23))" click 1
+focus_display
+await 'AC did not reset the display' copy_is 0
+check_empty_history AC
+focus_display
+xdotool key 3 asterisk 4 Return
+await 'calculator did not finish the new expression after AC' copy_is 12
+check_history 12
+focus_display
+xdotool key Delete  # Keyboard Clear binding.
+await 'keyboard Clear did not reset the display' copy_is 0
+check_empty_history 'keyboard Clear'
+focus_display
+quit_from_tray
+printf 'X11 tray: AC and keyboard Clear empty History, and Quit from the tray after Escape, passed.\n'

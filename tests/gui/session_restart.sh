@@ -12,8 +12,8 @@ close_with_escape() {
 }
 
 expect_saved() {
-    # There is no history widget. Inspect the file for history and the full
-    # reset snapshot; the displayed state and arithmetic are checked via GUI.
+    # Inspect the full stored history and reset snapshot; the display and
+    # arithmetic are checked through the calculator window.
     python3 - "$state_file" "$1" "${2-}" <<'PY'
 import json
 import sys
