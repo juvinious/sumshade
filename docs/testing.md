@@ -10,7 +10,7 @@ From the source directory:
 
 This creates a fresh out-of-source build and runs `core.calculator`, `session.storage`, and `gui.calculator_window`. It needs Bash, the [build prerequisites](../README.md#build-and-launch), Qt Test, and Qt's `offscreen` plugin. Neither Qt Test nor `offscreen` is needed for a production-only build.
 
-The offscreen GUI tests simulate tray availability and activation. They exercise Escape and a simulated backdrop click with and without a tray, reopening the same calculator with its pending expression intact, and Quit while hidden. They trigger the menu actions directly, check that Configuration leaves saved state untouched, and check the About build text and link. A test-only URL handler captures the link destination when clicked; this does not launch a browser. These tests do not verify icon registration, desktop click delivery, or desktop focus and stacking.
+The offscreen GUI tests simulate tray availability and activation. They exercise Escape and a simulated backdrop click with and without a tray, reopening the same calculator with its pending expression intact, and Quit while hidden. They trigger the menu actions directly and check the About build text and link. Focused GUI and storage tests cover reset bindings and session compatibility without requiring a real tray. A test-only URL handler captures the link destination when clicked; this does not launch a browser. These tests do not verify icon registration, desktop click delivery, or desktop focus and stacking.
 
 ## X11 smoke and session restart
 
@@ -20,8 +20,8 @@ The offscreen GUI tests simulate tray availability and activation. They exercise
 
 This adds a separate **production-only** `sumshade` build and drives it on private Xvfb servers with no window manager. It is the suite configured for GitHub Actions on pull requests and pushes to `main`; hosted Xvfb coverage does not include compositor behavior or physical desktops.
 
-- The smoke test checks centered fallback geometry, mouse and keyboard arithmetic, error recovery, and Escape.
-- The restart test uses isolated state directories and checks that Sumshade restores and completes unfinished arithmetic, retains recent results across launches, and clears both the calculation and saved results with AC or Delete. It verifies that calculation works when Sumshade's session is missing, malformed, or cannot be written, and that a session file under the former application name is neither loaded nor changed. No real user state is used. Python checks the history in Sumshade's session file because the GUI does not expose it.
+- The smoke test checks centered fallback geometry, mouse and keyboard arithmetic, Backspace and on-screen `⌫`, `C` and hardware Clear (sent as its X11 keysym), error recovery, and Escape.
+- The restart test uses isolated configuration and state. It checks that unfinished arithmetic can be resumed and evaluated after launch and that AC and Delete reset the calculation to `0` even after restarting. It checks loading a legacy pending expression, recovery from missing, malformed, or unwritable sessions, and that a session file under the former application name is neither loaded nor changed. Without a tray host, this check cannot observe **History** or **Configuration**; the real tray check verifies those behaviors through the UI rather than by parsing saved state.
 
 This mode also requires `Xvfb`, `xvfb-run`, `xauth`, `xdotool`, `xclip`, `timeout`, `python3`, and Qt's `xcb` plugin. Missing prerequisites fail the check rather than silently skipping it.
 
@@ -32,25 +32,18 @@ The [recorded nested XFCE runs](desktop-test-results.md#tray-verification) used 
 ## Opt-in real X11 tray check
 
 ```sh
-./scripts/check-tray.sh
+./scripts/check-tray-local.sh
 ```
 
-This builds the production `sumshade` executable (`BUILD_TESTING=OFF`) and runs it with **stalonetray**, a real XEmbed tray host, on a private cookie-authenticated Xvfb display. It uses scratch home, configuration, state, cache, and runtime directories and does not connect to the caller's display or desktop session bus. Configure and build each have a 120-second deadline; the desktop driver has a 60-second deadline, with time for cleanup. The driver stops and reaps its children before the wrapper removes the scratch tree. A missing tool, unsupported host or Qt platform configuration, or failed interaction is an error, not a successful skip.
+The local wrapper runs `./scripts/check-tray.sh`, using `stalonetray` on `PATH` or extracting it into the checkout with APT and existing Ubuntu `universe` indexes. It installs nothing.
 
-Prerequisites: Bash, the [production build tools](../README.md#build-and-launch) including Make or Ninja, Qt's `xcb` plugin, GNU `timeout`, `Xvfb`, `xauth`, `mcookie`, `stalonetray` (0.8.3 used for host setup on Ubuntu), `xdotool`, `xwininfo`, `xprop`, `xclip`, `xev`, Python 3, and `libX11.so.6`. `stalonetray` must be runnable on `PATH`. The [existing desktop bootstrap](#checkout-local-tools-on-ubuntu) provides Xephyr and Weston, not a tray host. On Ubuntu 26.04 with `universe` indexes and `stalonetray`'s runtime libraries already installed, you can extract just that package into the checkout without installing it or changing package settings:
+The check builds the production `sumshade` executable (`BUILD_TESTING=OFF`) and runs it with **stalonetray**, a real XEmbed tray host, on a private cookie-authenticated Xvfb display. It uses scratch home, configuration, state, cache, and runtime directories and does not connect to the caller's display or desktop session bus. Configure and build each have a 120-second deadline; the desktop driver has a 60-second deadline, with time for cleanup. The driver stops and reaps its children before the wrapper removes the scratch tree. A missing tool, unsupported host or Qt platform configuration, or failed interaction is an error, not a successful skip.
 
-```sh
-(
-    set -e
-    tools=$(mktemp -d "$PWD/.check-build.tray-tools.XXXXXX")
-    trap 'rm -rf -- "$tools"' EXIT
-    (cd "$tools" && apt-get -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= download stalonetray &&
-        dpkg-deb -x ./stalonetray_*.deb root)
-    PATH="$tools/root/usr/bin:$PATH" ./scripts/check-tray.sh
-)
-```
+Prerequisites: Bash, the [production build tools](../README.md#build-and-launch) including Make or Ninja, Qt's `xcb` plugin, GNU `timeout`, `Xvfb`, `xauth`, `mcookie`, `stalonetray` (0.8.3 used for host setup on Ubuntu), `xdotool`, `xwininfo`, `xprop`, `xclip`, `xev`, Python 3, and `libX11.so.6`. Reading the History labels and Configuration checkbox also requires `dbus-daemon`, `dbus-send`, the AT-SPI registry, and Python with PyGObject and the AT-SPI typelib (`dbus`, `at-spi2-core`, `python3-gi`, and `gir1.2-atspi-2.0` on Debian/Ubuntu).
 
-The check looks for the docked XEmbed icon and uses X11 mouse clicks, not synthetic Qt tray signals. A passing run requires visible startup, single-click raise over another window and single-click reopen after Escape, continuing a pending calculation in the same process, right-click and selection of each menu action, opening and dismissing the About and Configuration dialogs, unchanged calculation and saved state after Configuration, and clean exit via Quit. The dialog checks do not read the build text or activate the About link; no browser is opened. Use the checklist below to verify that text and link. The [saved baseline run](desktop-test-results.md#tray-verification) failed at docking on a build without the tray implementation and did not reach those interactions.
+The check looks for the docked XEmbed icon and uses X11 mouse and keyboard input, not synthetic Qt tray signals. It checks visible startup, single-click raise and reopen, continuing pending arithmetic, opening the About and Configuration dialogs, copying results and equations from History, and clean exit via Quit. It does not read the About build text or activate its link; use the checklist below for those.
+
+A private accessibility bus observes the production History menu and the checkbox labeled **Also clear saved history with AC / Delete**. The test exercises the default on a fresh session and checks that a legacy session keeps its older result. It checks that AC and Delete preserve completed entries immediately and through restart when the checkbox is off; when on, both empty the tray immediately and the erased entries do not return after restart. It checks that the preference survives restart in both states, toggling does not itself erase history, and Backspace and on-screen `⌫` edit the pending expression without erasing history in either mode.
 
 There is no window manager or compositor in this tray fixture, so it does not verify desktop focus policy or backdrop dismissal with a tray. It does not cover other tray hosts, native Wayland or XWayland trays, or physical desktops. The bare-Xvfb smoke and restart checks run **without** a tray host.
 
@@ -101,15 +94,15 @@ The [previous nested runs](desktop-test-results.md) did not exercise physical de
 Use a disposable desktop session (for example, a VM with a panel and its tray already enabled) for manual tray testing. Do not reconfigure a live desktop to add or remove tray support. Build the production binary there and launch from a terminal with fresh state:
 
 ```sh
-state=$(mktemp -d)
-XDG_STATE_HOME="$state" QT_QPA_PLATFORM=xcb ./build/sumshade
+scratch=$(mktemp -d)
+XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state" QT_QPA_PLATFORM=xcb ./build/sumshade
 ```
 
-For a native Wayland session use `QT_QPA_PLATFORM=wayland` instead. Reuse that same absolute state path for restart checks; after the last Sumshade instance exits, remove the temporary directory with `rm -rf -- "$state"`. Record the tray host or absence of one, compositor/window manager, Qt backend, display layout/scales, and which steps actually passed:
+For a native Wayland session use `QT_QPA_PLATFORM=wayland` instead. Reuse those same absolute configuration and state paths for restart checks; after the last Sumshade instance exits, remove the temporary directory with `rm -rf -- "$scratch"`. Record the tray host or absence of one, compositor/window manager, Qt backend, display layout/scales, and which steps actually passed:
 
 1. **Tray activation:** Confirm that the calculator opens visibly on launch and an icon appears in the notification area (check overflow if applicable). With a host that supports single-click activation, click once while the calculator is open: it should raise the same window without creating another. Enter `7 + 8.`, press Escape, and wait for the calculator to disappear while the icon remains. Single-click to reopen `7+8.`, then enter `5 =` to get `15.5`. If the host does not send single-click activation, record that limitation, not a pass.
-2. **Tray menu:** Right-click and confirm the three entries: About, Configuration, and Quit. Open About and verify `Sumshade` and either `Development build` or `Version vX.Y.Z` with the tag supplied at configure time. Activate the link using a browser only inside the disposable session and confirm it opens <https://github.com/juvinious/sumshade>. Open and close Configuration, confirm it is a placeholder and that the calculation is unchanged. Dismiss the calculator, choose Quit from the tray, and confirm the icon disappears and the launch command returns successfully.
+2. **Tray menu:** Right-click and confirm About, Configuration, History, and Quit. Open About and verify `Sumshade` and either `Development build` or `Version vX.Y.Z` with the tag supplied at configure time. Activate the link using a browser only inside the disposable session and confirm it opens <https://github.com/juvinious/sumshade>. Open Configuration and confirm **Also clear saved history with AC / Delete** is unchecked in a fresh session. Close it without editing and confirm the calculation is unchanged. Dismiss the calculator, choose Quit from the tray, and confirm the icon disappears and the launch command returns successfully.
 3. **Composited X11:** Start with the pointer away from the center and an ordinary window underneath. Confirm that the frameless calculator opens centered and above ordinary windows, with a visibly translucent backdrop on the chosen display. Check that the keypad is legible and that clicking inside it performs arithmetic without dismissal. Try Escape and a backdrop click separately; each should remove both calculator and dimming. Place a harmless clickable control underneath the backdrop and verify it does not receive the dismissing click. With a tray, reopen via the icon and confirm the current calculation is unchanged.
 4. **Multiple displays:** Relaunch with the pointer on each display, including a non-primary one, with mixed scales or offsets if available. Confirm that only the chosen display is dimmed and that the card is centered on it. Note any panel, focus, or window-manager effects.
 5. **Fallback and no tray:** Test X11 without compositing and a native Wayland launch. Expect a compact frameless window, no dimming or outside-click dismissal, working input, and no in-app close button. In a disposable session with no tray host, confirm the app still starts visibly and Escape exits the process. Note Wayland placement and, if configured, verify a compositor rule separately. Record XWayland separately from native Wayland.
-6. **Session restart:** In the same temporary state directory, quit and relaunch to confirm a pending expression or completed result is restored. Use AC, quit, and relaunch to `0`; repeat with Delete after a new calculation. Verify keypad input, Backspace, Ctrl+C, and error recovery as needed.
+6. **Reset and restart:** Complete `7+5`, begin another expression, and use AC. Verify the display is `0` and `7+5 = 12` remains in History, including after quitting and relaunching. With **Also clear saved history with AC / Delete** checked, verify that Backspace and `⌫` shorten an entry without clearing History, then verify that Delete resets to `0` and History shows **No recent results**. Quit and relaunch: the checkbox should still be checked and the old history should not return. Uncheck it, complete a new equation, and verify that the next reset preserves the new entry.
