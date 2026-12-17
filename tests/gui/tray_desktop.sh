@@ -4,6 +4,7 @@ set -Eeuo pipefail
 
 scratch=${1:?expected private scratch directory}/desktop
 app=${2:?expected production executable}
+registry=${3:?expected AT-SPI registry executable}
 umask 077
 mkdir -m 700 "$scratch"
 cd "$scratch"
@@ -98,6 +99,72 @@ PY
 await 'stalonetray did not claim the X11 tray selection' tray_owner
 printf 'stalonetray owns the tray selection on private Xvfb (%s).\n' "$DISPLAY"
 
+# Read the native popup labels and row bounds via Qt's production accessibility
+# bridge; all interaction still uses XTEST. This bus has no service activation.
+# Leave the regular session bus disabled so Qt uses the XEmbed tray.
+cat > a11y.conf <<'XML'
+<busconfig>
+  <listen>unix:path=a11y.sock</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+XML
+# A relative socket name also works when the worktree path exceeds sun_path.
+dbus-daemon --config-file=a11y.conf --nofork --print-address > a11y.address 2> a11y.log &
+children+=("$!")
+await 'private accessibility bus did not start' test -s a11y.address
+export AT_SPI_BUS_ADDRESS="$(<a11y.address)" QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
+DBUS_SESSION_BUS_ADDRESS="$AT_SPI_BUS_ADDRESS" "$registry" > registry.log 2>&1 &
+children+=("$!")
+registry_ready() {
+    dbus-send --bus="$AT_SPI_BUS_ADDRESS" --print-reply=literal --reply-timeout=300 \
+        --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
+        string:org.a11y.atspi.Registry | grep -q 'boolean true'
+}
+await 'AT-SPI registry did not connect to the private bus' registry_ready
+python3 - > history-observer.log 2>&1 <<'PY' &
+from pathlib import Path
+
+import gi
+
+gi.require_version('Atspi', '2.0')
+from gi.repository import Atspi
+
+
+def record_history(event):
+    popup = event.source
+    if not event.detail1 or popup.get_role() != Atspi.Role.POPUP_MENU:
+        return
+    parent = popup.get_parent()
+    if not parent or parent.get_name() != 'History':
+        return
+
+    # The top-level popup isn't part of the calculator's accessible widget
+    # tree. Read the submenu as it is shown, after aboutToShow rebuilt it.
+    popup.get_application().set_cache_mask(Atspi.Cache.NONE)
+    rows = []
+    for index in range(popup.get_child_count()):
+        row = popup.get_child_at_index(index)
+        rect = row.get_extents(Atspi.CoordType.SCREEN)
+        rows.append(f'{rect.x + rect.width // 2}\t{rect.y + rect.height // 2}\t{row.get_name()}\n')
+    temporary = Path('history.rows.tmp')
+    temporary.write_text(''.join(rows), encoding='utf-8')
+    temporary.replace('history.rows')
+
+
+listener = Atspi.EventListener.new(record_history)
+if not listener.register('object:state-changed:showing'):
+    raise SystemExit('could not subscribe to popup events')
+Path('observer.ready').touch()
+Atspi.event_main()
+PY
+children+=("$!")
+await 'History label observer did not start' test -f observer.ready
+
 # With no WM, calculator and dialog windows are direct children of the root;
 # the reparented icon is not, even if Qt gives it the same title or PID.
 visible() {
@@ -136,6 +203,13 @@ start_app() {
     calculator=$found
     await 'no visible XEmbed icon docked inside stalonetray' icon_docked
 }
+# This is a version-1 result-only session, not a replacement History provider.
+# Later pairs must come from ordinary input in this same process.
+legacy=-42.125
+mkdir -m 700 state/sumshade
+cat > state/sumshade/session.json <<JSON
+{"version":1,"calculator":{"state":"value","pending":"none","display":"0","value":"0"},"recentResults":["$legacy"]}
+JSON
 start_app sumshade.log
 
 size() { xwininfo -id "$1" | awk '/ Width:/ {w=$NF} / Height:/ {h=$NF} END {if (w && h) print w,h; else exit 1}'; }
@@ -221,12 +295,14 @@ open_menu() {
     xdotool mousemove 100 700
 }
 open_history() {
+    rm -f history.rows
     open_menu
     # The third action is History. Qt skips the separator when navigating.
     # Right opens the submenu and selects its first enabled item, if any.
     xdotool key Down Down Down Right
     await 'History did not open a submenu' popup_visible "$menu"
     submenu=$popup
+    await 'History popup rows were not observed' test -s history.rows
 }
 
 clipboard_seed='clipboard before tray action'
@@ -243,17 +319,42 @@ release_clipboard_seed() {
     wait "$clipboard_owner" 2>/dev/null || true
     unset 'children[-1]'
 }
+check_history_labels() {
+    open_history
+    diff -u --label expected --label 'History labels' <(printf '%s\n' "$@") <(cut -f3 history.rows) ||
+        fail 'History did not show the expected labels in newest-first order'
+    xdotool mousemove 100 700 click 1
+    await 'History did not dismiss after inspecting labels' menus_closed
+}
 copy_history() {
-    local row=$1 expected=$2 i visibility=calculator_visible
+    local row=$1 expected=$2 control=${3-keyboard} i x y
+    local hidden=false covered=false
     local -a keys=()
-    if calculator_hidden; then visibility=calculator_hidden; fi
+    if calculator_hidden; then
+        hidden=true
+    elif above "$sentinel" "$calculator"; then
+        covered=true
+    fi
     seed_clipboard  # A stale display copy must not satisfy this assertion.
     open_history
-    for ((i = 0; i < row; ++i)); do keys+=(Down); done
-    xdotool key "${keys[@]}" Return
+    if [[ $control == keyboard ]]; then
+        for ((i = 0; i < row; ++i)); do keys+=(Down); done
+        xdotool key "${keys[@]}" Return
+    else
+        IFS=$'\t' read -r x y _ < <(sed -n "$((row + 1))p" history.rows) ||
+            fail "History did not have row $row"
+        xdotool mousemove "$x" "$y" click "$control"
+    fi
     await 'selecting a History item did not close the menus' menus_closed
-    await "History selection after $row Down key(s) did not copy exactly '$expected'" clipboard_is "$expected"
-    "$visibility" || fail 'copying tray history changed calculator visibility'
+    await "History row $row ($control) did not copy exactly '$expected'" clipboard_is "$expected"
+    if "$hidden"; then
+        calculator_hidden || fail 'copying tray history opened the calculator'
+    else
+        calculator_visible && [[ $found == "$calculator" ]] || fail 'copying tray history hid or replaced the calculator'
+        if "$covered"; then
+            above "$sentinel" "$calculator" || fail 'copying tray history raised the calculator'
+        fi
+    fi
     release_clipboard_seed
 }
 check_history() {
@@ -317,25 +418,59 @@ quit_from_tray() {
 # Copying when visible must not raise the calculator over another window.
 xdotool windowraise "$sentinel"
 await 'sentinel could not cover the calculator before tray copy' above "$sentinel" "$calculator"
-check_history 15.5
-above "$sentinel" "$calculator" || fail 'copying tray history raised the calculator'
+check_history 15.5 "$legacy"
+for button in 1 3; do
+    copy_history 1 "$legacy" "$button"
+    focus_display
+    await 'copying a legacy row changed the displayed result' copy_is 15.5
+done
+printf 'X11 tray: both mouse buttons copied the persisted legacy result without raising the calculator.\n'
 center_click "$icon" 1
 await 'single-click did not raise the calculator after tray copy' above "$calculator" "$sentinel"
 focus_display
-# Seven distinct completions including 15.5 above. Keep a decimal and a
-# negative result in the latest five so clipboard text is not just digits.
-xdotool key minus 2 0 Return asterisk 2 Return plus 1 0 Return slash 4 Return \
-    plus 2 Return asterisk 3 Return
-await 'calculator did not reach the seventh result' copy_is 6.75
+# Seven distinct live completions including 15.5 above. Keep decimal and
+# negative results in the latest five so clipboard text is not just digits.
+xdotool key minus 2 0 Return asterisk 2 Return plus 1 0 Return slash 4 Return plus 2 Return
+await 'calculator did not reach the sixth result' copy_is 2.25
+copy_history 0 2.25
+focus_display
+long_expression='1234567890.125-1234567883.375'
+xdotool type -- "$long_expression"
+await 'calculator did not retain the whole long expression' copy_is "$long_expression"
+xdotool key Return
+await 'calculator did not evaluate the long expression to 6.75' copy_is 6.75
+# It must already be first, before any further input or hiding/reopening.
+copy_history 0 6.75 1
+focus_display
+
+# The same running process must now expose the new result first and drop the
+# old -4.5 entry. Check the on-screen preview independently of either copy.
 xdotool key minus 8 period
-await 'calculator did not display the pending expression 6.75-8.' copy_is '6.75-8.'
+pending='6.75-8.'
+await 'calculator did not display the next pending expression' copy_is "$pending"
 hide_calculator
 check_history 6.75 2.25 0.25 1 -9
+copy_history 0 6.75 1
 reopen_calculator
-await 'copying tray history changed the pending expression' copy_is '6.75-8.'
+await 'left-click copy changed the hidden pending expression' copy_is "$pending"
+printf 'X11 tray: immediate newest-first results, five-row limit, and hidden left-click copy passed.\n'
+hide_calculator
+check_history_labels '1234567890… = 6.75' '0.25+2 = 2.25' '1/4 = 0.25' '-9+10 = 1' '-4.5*2 = -9'
+copy_history 0 "$long_expression = 6.75" 3
+reopen_calculator
+await 'right-click copy changed the hidden pending expression' copy_is "$pending"
+
+xdotool windowraise "$sentinel"
+await 'sentinel could not cover the calculator before pair copies' above "$sentinel" "$calculator"
+copy_history 0 6.75 1
+focus_display
+await 'left-click copy changed the visible pending expression' copy_is "$pending"
+copy_history 0 "$long_expression = 6.75" 3
+focus_display
+await 'right-click copy changed the visible pending expression' copy_is "$pending"
 xdotool key 2 5 Return
-await 'reopened calculator did not finish the unchanged expression' copy_is -1.5
-printf 'X11 tray: capped newest-first copies and hidden pending expression passed.\n'
+await 'calculator did not finish the unchanged expression' copy_is -1.5
+printf 'X11 tray: live newest-five labels, short preview, full equation and exact result copies, and unchanged calculator passed.\n'
 
 # The result just completed must be present even though the app has not been
 # restarted and a division-by-zero error is now on the display.
