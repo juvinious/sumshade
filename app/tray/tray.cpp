@@ -6,7 +6,10 @@
 #include <QDialogButtonBox>
 #include <QGuiApplication>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
+#include <QTextBoundaryFinder>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -19,6 +22,88 @@ namespace {
 // binary so About also works in source archives and downstream checkouts.
 constexpr auto repositoryUrl = "https://github.com/juvinious/sumshade";
 constexpr qsizetype historyMenuLimit = 5;
+constexpr qsizetype expressionPreviewLimit = 10;
+
+QString expressionPreview(const QString& expression)
+{
+    if (expression.size() <= expressionPreviewLimit) {
+        return expression;
+    }
+    // Count displayed characters, not UTF-16 code units.
+    QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, expression);
+    for (qsizetype i = 0; i < expressionPreviewLimit; ++i) {
+        if (finder.toNextBoundary() == -1) {
+            return expression;
+        }
+    }
+    const auto end = finder.position();
+    return end == expression.size() ? expression : expression.left(end) + QChar(u'…');
+}
+
+void copyToClipboard(const QString& text)
+{
+    QGuiApplication::clipboard()->setText(text, QClipboard::Clipboard);
+}
+
+class HistoryMenu final : public QMenu {
+public:
+    HistoryMenu(const QString& title, QMenu& parent) : QMenu(title, &parent) {}
+
+    void addEntry(const sumshade::HistoryEntry& entry)
+    {
+        const auto equation = QStringLiteral("%1 = %2");
+        const auto label = entry.expression
+                               ? equation.arg(expressionPreview(*entry.expression), entry.result)
+                               : entry.result;
+        auto* action = addAction(label, this, [result = entry.result] { copyToClipboard(result); });
+        action->setData(entry.expression ? equation.arg(*entry.expression, entry.result)
+                                         : entry.result);
+    }
+
+protected:
+    void hideEvent(QHideEvent* event) override
+    {
+        rightPressed_.clear();
+        QMenu::hideEvent(event);
+    }
+
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (event->button() != Qt::RightButton || !rect().contains(event->position().toPoint())) {
+            QMenu::mousePressEvent(event);
+            return;
+        }
+        auto* action = actionAt(event->position().toPoint());
+        rightPressed_ = action && action->isEnabled() ? action : nullptr;
+        if (rightPressed_) {
+            setActiveAction(rightPressed_);
+        }
+        event->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        if (event->button() != Qt::RightButton) {
+            QMenu::mouseReleaseEvent(event);
+            return;
+        }
+        // Do not let a context-menu right release trigger the normal (result-only)
+        // QAction. Require a press and release on the same enabled history row.
+        event->accept();
+        auto* action = actionAt(event->position().toPoint());
+        const bool copy = rightPressed_ && rightPressed_ == action && action->isEnabled();
+        rightPressed_.clear();
+        if (copy) {
+            const auto text = action->data().toString();
+            hide();
+            parentWidget()->hide();
+            copyToClipboard(text);
+        }
+    }
+
+private:
+    QPointer<QAction> rightPressed_;
+};
 
 QIcon calculatorIcon()
 {
@@ -45,7 +130,7 @@ QIcon calculatorIcon()
 namespace sumshade {
 
 Tray::Tray(CalculatorWindow& window, std::function<bool()> isAvailable,
-           RecentResultsProvider recentResults)
+           RecentHistoryProvider recentHistory)
     : window_(window),
       informationText_(new QLabel(&information_)),
       repositoryLink_(new QLabel(&information_)),
@@ -80,25 +165,23 @@ Tray::Tray(CalculatorWindow& window, std::function<bool()> isAvailable,
         showInformation(tr("Configuration"), tr("Sumshade does not have configurable settings yet."),
                         false);
     });
-    auto* history = menu_.addMenu(tr("History"));
+    auto* history = new HistoryMenu(tr("History"), menu_);
+    menu_.addMenu(history);
     const auto emptyText = tr("No recent results");
     // Keep the submenu navigable before its first aboutToShow signal.
     history->addAction(emptyText)->setEnabled(false);
     connect(history, &QMenu::aboutToShow, history,
-            [history, emptyText, recentResults = std::move(recentResults)] {
-                const auto results = recentResults ? recentResults() : QStringList{};
+            [history, emptyText, recentHistory = std::move(recentHistory)] {
+                const auto entries = recentHistory ? recentHistory() : QList<HistoryEntry>{};
                 history->clear();
-                if (results.isEmpty()) {
+                if (entries.isEmpty()) {
                     history->addAction(emptyText)->setEnabled(false);
                     return;
                 }
 
-                const auto count = std::min(results.size(), historyMenuLimit);
+                const auto count = std::min(entries.size(), historyMenuLimit);
                 for (qsizetype i = 0; i < count; ++i) {
-                    const auto text = results.at(results.size() - 1 - i);
-                    history->addAction(text, history, [text] {
-                        QGuiApplication::clipboard()->setText(text, QClipboard::Clipboard);
-                    });
+                    history->addEntry(entries.at(entries.size() - 1 - i));
                 }
             });
     menu_.addSeparator();
@@ -118,6 +201,21 @@ Tray::Tray(CalculatorWindow& window, std::function<bool()> isAvailable,
         return icon_.isVisible() && isAvailable();
     });
 }
+
+Tray::Tray(CalculatorWindow& window, std::function<bool()> isAvailable,
+           RecentResultsProvider recentResults)
+    : Tray(window, std::move(isAvailable), [recentResults = std::move(recentResults)] {
+          QList<HistoryEntry> entries;
+          if (recentResults) {
+              const auto results = recentResults();
+              entries.reserve(results.size());
+              for (const auto& result : results) {
+                  entries.append(HistoryEntry{std::nullopt, result});
+              }
+          }
+          return entries;
+      })
+{}
 
 Tray::~Tray()
 {
