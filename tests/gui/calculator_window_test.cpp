@@ -1,9 +1,18 @@
 #include "app/calculator_window.hpp"
+#include "app/session/session.hpp"
+#include "app/tray/tray.hpp"
 
 #include <QClipboard>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScopeGuard>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QUrl>
 #include <QtTest>
 
 #include <utility>
@@ -50,6 +59,15 @@ private slots:
     void framelessDismissal();
     void overlayDismissal_data();
     void overlayDismissal();
+    void simulatedTrayLifecycle_data();
+    void simulatedTrayLifecycle();
+    void simulatedTrayMenuDialogs();
+
+public slots:
+    void captureBrowserUrl(const QUrl& url) { browserUrl_ = url; }
+
+private:
+    QUrl browserUrl_;
 };
 
 void CalculatorWindowTest::showsSumshadeName()
@@ -336,6 +354,193 @@ void CalculatorWindowTest::overlayDismissal()
     QVERIFY(!window.isVisible());
     QVERIFY(!card->isVisible());
     QCOMPARE(presses, QList<calc::Key>{calc::Key::Digit7});
+}
+
+void CalculatorWindowTest::simulatedTrayLifecycle_data()
+{
+    QTest::addColumn<bool>("hasTrayHost");
+    QTest::addColumn<bool>("backdropDismissal");
+    QTest::newRow("simulated-tray-escape") << true << false;
+    QTest::newRow("simulated-tray-backdrop") << true << true;
+    QTest::newRow("simulated-no-tray-escape") << false << false;
+    QTest::newRow("simulated-no-tray-backdrop") << false << true;
+}
+
+void CalculatorWindowTest::simulatedTrayLifecycle()
+{
+    QFETCH(bool, hasTrayHost);
+    QFETCH(bool, backdropDismissal);
+    QTemporaryDir state;
+    QVERIFY(state.isValid());
+    sumshade::Session session(state.path());
+    CalculatorWindow window(&session.calculator(), [&](calc::Key key) {
+        QVERIFY(session.afterKey(key));
+    });
+    window.showAtStartup();
+    // Synthetic tray availability and activation only; offscreen does not
+    // test icon registration, real clicks, or desktop focus and stacking.
+    sumshade::Tray tray(window, [=] { return hasTrayHost; });
+    QVERIFY(window.isVisible());
+    auto* icon = tray.findChild<QSystemTrayIcon*>();
+    auto* display = window.findChild<QLineEdit*>(QStringLiteral("display"));
+    QVERIFY(icon && icon->contextMenu() && display && display->isVisible());
+    QVERIFY(icon->isVisible() && !icon->icon().isNull());
+    auto* quit = icon->contextMenu()->actions().constLast();
+    QCOMPARE(quit->text(), QStringLiteral("Quit"));
+
+    if (backdropDismissal) {
+        // Prepare the backdrop offscreen, not on an X11 compositor.
+        window.hide();
+        window.prepareOverlay(QRect(0, 0, 640, 480), nullptr);
+        window.show();
+    }
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(QApplication::quitOnLastWindowClosed());
+    QSignalSpy lastWindowClosed(qApp, &QApplication::lastWindowClosed);
+    bool quitTriggered = false;
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    connect(&watchdog, &QTimer::timeout, this, [] { QCoreApplication::exit(1); });
+    watchdog.start(3000);
+    QTimer::singleShot(0, &window, [&] {
+        QTest::keyClicks(display, QStringLiteral("7+"));
+        QCOMPARE(display->text(), QStringLiteral("7+"));
+        if (backdropDismissal) {
+            QTest::mouseClick(window.windowHandle(), Qt::LeftButton, Qt::NoModifier, QPoint(4, 4));
+        } else {
+            QTest::keyClick(display, Qt::Key_Escape);
+        }
+        QVERIFY(!window.isVisible());
+        if (!hasTrayHost) {
+            return; // Closing the calculator must end the actual application loop.
+        }
+        QCOMPARE(lastWindowClosed.count(), 0);
+        icon->activated(QSystemTrayIcon::Context);
+        QVERIFY(!window.isVisible());
+        icon->activated(QSystemTrayIcon::Trigger);
+        QVERIFY(window.isVisible());
+        QVERIFY(!window.testAttribute(Qt::WA_TranslucentBackground)); // Offscreen fallback.
+        QCOMPARE(display->text(), QStringLiteral("7+"));
+        icon->activated(QSystemTrayIcon::Trigger); // Activation while already visible.
+        for (const auto* widget : QApplication::topLevelWidgets()) {
+            if (widget->isVisible()) {
+                QCOMPARE(widget, static_cast<const QWidget*>(&window));
+            }
+        }
+        QTest::keyClicks(display, QStringLiteral("8"));
+        QTest::keyClick(display, Qt::Key_Return);
+        QCOMPARE(display->text(), QStringLiteral("15"));
+        QCOMPARE(session.recentResults(), QStringList{QStringLiteral("15")});
+        QTest::keyClick(display, Qt::Key_Escape);
+        QVERIFY(!window.isVisible());
+        QCOMPARE(lastWindowClosed.count(), 0);
+        QTimer::singleShot(0, &window, [&] {
+            quitTriggered = true;
+            quit->trigger();
+        });
+    });
+    QCOMPARE(QApplication::exec(), 0);
+    QCOMPARE(quitTriggered, hasTrayHost);
+    QCOMPARE(lastWindowClosed.count(), hasTrayHost ? 0 : 1);
+}
+
+void CalculatorWindowTest::simulatedTrayMenuDialogs()
+{
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    const auto configPath = workspace.filePath(QStringLiteral("config"));
+    QVERIFY(QDir().mkdir(configPath));
+    const auto oldConfigHome = qgetenv("XDG_CONFIG_HOME");
+    qputenv("XDG_CONFIG_HOME", QFile::encodeName(configPath));
+    const auto restoreConfigHome = qScopeGuard([&] {
+        if (oldConfigHome.isNull()) {
+            qunsetenv("XDG_CONFIG_HOME");
+        } else {
+            qputenv("XDG_CONFIG_HOME", oldConfigHome);
+        }
+    });
+    const auto statePath = workspace.filePath(QStringLiteral("state"));
+    sumshade::Session session(statePath);
+    CalculatorWindow window(&session.calculator(), [&](calc::Key key) {
+        QVERIFY(session.afterKey(key));
+    });
+    window.showAtStartup();
+    sumshade::Tray tray(window, [] { return true; }); // Simulated host.
+    auto* icon = tray.findChild<QSystemTrayIcon*>();
+    auto* display = window.findChild<QLineEdit*>(QStringLiteral("display"));
+    QVERIFY(icon && icon->contextMenu() && display);
+    QList<QAction*> actions;
+    QStringList names;
+    for (auto* action : icon->contextMenu()->actions()) {
+        if (!action->isSeparator()) {
+            actions.append(action);
+            names.append(action->text());
+        }
+    }
+    QCOMPARE(names, (QStringList{QStringLiteral("About"), QStringLiteral("Configuration"),
+                                 QStringLiteral("Quit")}));
+    QTest::keyClicks(display, QStringLiteral("2+"));
+    QFile stateFile(QDir(statePath).filePath(QStringLiteral("session.json")));
+    QVERIFY(stateFile.open(QIODevice::ReadOnly));
+    const auto saved = stateFile.readAll();
+    QVERIFY(!saved.isEmpty());
+    stateFile.close();
+    QTest::keyClick(display, Qt::Key_Escape);
+    QVERIFY(!window.isVisible());
+
+    const auto visibleDialog = []() -> QDialog* {
+        for (auto* widget : QApplication::topLevelWidgets()) {
+            if (widget->isVisible()) {
+                if (auto* dialog = qobject_cast<QDialog*>(widget)) {
+                    return dialog;
+                }
+            }
+        }
+        return nullptr;
+    };
+    actions[1]->trigger();
+    auto* dialog = visibleDialog();
+    QVERIFY(dialog);
+    QCOMPARE(dialog->windowTitle(), QStringLiteral("Configuration"));
+    const auto textName = QStringLiteral("trayInformationText");
+    const auto linkName = QStringLiteral("repositoryLink");
+    auto* label = dialog->findChild<QLabel*>(textName);
+    auto* link = dialog->findChild<QLabel*>(linkName);
+    QVERIFY(label && link && !link->isVisible());
+    QCOMPARE(label->text(), QStringLiteral("Sumshade does not have configurable settings yet."));
+    QVERIFY(!dialog->testAttribute(Qt::WA_QuitOnClose));
+    QVERIFY(dialog->close());
+    QVERIFY(!window.isVisible());
+    QCOMPARE(display->text(), QStringLiteral("2+"));
+    QVERIFY(stateFile.open(QIODevice::ReadOnly));
+    QCOMPARE(stateFile.readAll(), saved);
+    QVERIFY(QDir(configPath).entryList(QDir::AllEntries | QDir::Hidden | QDir::System |
+                                      QDir::NoDotAndDotDot).isEmpty());
+
+    // Intercept the OS browser handoff; verify no URL is opened until the
+    // user activates the link. No external browser or network is needed.
+    browserUrl_.clear();
+    QDesktopServices::setUrlHandler(QStringLiteral("https"), this, "captureBrowserUrl");
+    const auto unsetUrlHandler = qScopeGuard([] {
+        QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
+    });
+    actions[0]->trigger();
+    dialog = visibleDialog();
+    QVERIFY(dialog);
+    QCOMPARE(dialog->windowTitle(), QStringLiteral("About Sumshade"));
+    label = dialog->findChild<QLabel*>(textName);
+    link = dialog->findChild<QLabel*>(linkName);
+    QVERIFY(label && link && link->isVisible());
+    const auto version = qEnvironmentVariable("EXPECTED_SUMSHADE_BUILD_VERSION");
+    const auto build = version.isEmpty() ? QStringLiteral("Development build")
+                                         : QStringLiteral("Version %1").arg(version);
+    QCOMPARE(label->text(), QStringLiteral("Sumshade\n%1").arg(build));
+    QVERIFY(browserUrl_.isEmpty());
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    QTest::mouseClick(link, Qt::LeftButton, Qt::NoModifier, link->rect().center());
+    QCOMPARE(browserUrl_, QUrl(QStringLiteral("https://github.com/juvinious/sumshade")));
+    QVERIFY(dialog->close());
+    QVERIFY(!window.isVisible());
 }
 
 QTEST_MAIN(CalculatorWindowTest)

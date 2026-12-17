@@ -2,6 +2,7 @@
 
 #include "calculator_window.hpp"
 #include "session/session.hpp"
+#include "tray/tray.hpp"
 
 int main(int argc, char* argv[])
 {
@@ -17,5 +18,6 @@ int main(int argc, char* argv[])
         (void)session.afterKey(key); // A failed write does not undo the key press.
     });
     window.showAtStartup();
+    sumshade::Tray tray(window);
     return app.exec();
 }

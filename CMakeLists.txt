@@ -7,6 +7,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets)
 
+# The CMake project version is not a release identifier. Versioned builds
+# must explicitly supply their release tag (also works for source archives).
+set(SUMSHADE_BUILD_VERSION "" CACHE STRING "Release tag (vX.Y.Z); empty for a development build")
+if(NOT SUMSHADE_BUILD_VERSION STREQUAL "" AND
+   NOT SUMSHADE_BUILD_VERSION MATCHES "^v[0-9]+\\.[0-9]+\\.[0-9]+$")
+    message(FATAL_ERROR "SUMSHADE_BUILD_VERSION must be empty or a release tag of the form vX.Y.Z")
+endif()
+
 add_library(calculator_core STATIC core/calculator.cpp)
 target_include_directories(calculator_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -19,8 +27,10 @@ target_link_libraries(calculator_session PUBLIC calculator_core Qt6::Core)
 add_library(calculator_widgets STATIC
     app/calculator_window.cpp
     app/presentation/x11_overlay.cpp
+    app/tray/tray.cpp
 )
 target_link_libraries(calculator_widgets PUBLIC calculator_core Qt6::Widgets)
+target_compile_definitions(calculator_widgets PRIVATE SUMSHADE_BUILD_VERSION="${SUMSHADE_BUILD_VERSION}")
 
 # XCB is optional: without it the widgets use the frameless fallback.
 find_package(PkgConfig QUIET)
@@ -51,7 +61,10 @@ if(BUILD_TESTING)
 
     add_executable(calculator_window_test tests/gui/calculator_window_test.cpp)
     set_target_properties(calculator_window_test PROPERTIES AUTOMOC ON)
-    target_link_libraries(calculator_window_test PRIVATE calculator_widgets Qt6::Test)
+    target_link_libraries(calculator_window_test PRIVATE calculator_widgets calculator_session Qt6::Test)
     add_test(NAME gui.calculator_window COMMAND calculator_window_test -platform offscreen)
-    set_tests_properties(gui.calculator_window PROPERTIES TIMEOUT 30)
+    set_tests_properties(gui.calculator_window PROPERTIES
+        TIMEOUT 30
+        ENVIRONMENT "EXPECTED_SUMSHADE_BUILD_VERSION=${SUMSHADE_BUILD_VERSION}"
+    )
 endif()

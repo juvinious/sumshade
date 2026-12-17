@@ -239,13 +239,40 @@ void CalculatorWindow::showAtStartup(bool allowOverlay)
     }
     setFixedSize(cardSize);
     if (screen) {
-        setScreen(screen);
+        if (const auto* surface = windowHandle(); !surface || surface->screen() != screen) {
+            setScreen(screen);
+        }
         const auto centered = QStyle::alignedRect(Qt::LeftToRight, Qt::AlignCenter, size(),
                                                   screen->availableGeometry());
         move(centered.topLeft());
     }
     // In particular, do not ask for global placement or clicks on native Wayland.
     show();
+}
+
+void CalculatorWindow::showOrRaise()
+{
+    // Recheck the screen and compositor when reopening a hidden window.
+    showAtStartup();
+    if (isMinimized()) {
+        setWindowState(windowState() & ~Qt::WindowMinimized);
+    }
+    raise();
+    activateWindow();
+}
+
+void CalculatorWindow::setHideOnDismiss(std::function<bool()> canHide)
+{
+    canHideOnDismiss_ = std::move(canHide);
+}
+
+void CalculatorWindow::dismiss()
+{
+    if (canHideOnDismiss_ && canHideOnDismiss_()) {
+        hide();
+    } else {
+        close();
+    }
 }
 
 void CalculatorWindow::prepareOverlay(const QRect& bounds, QScreen* screen)
@@ -259,7 +286,7 @@ void CalculatorWindow::prepareOverlay(const QRect& bounds, QScreen* screen)
         setMinimumSize(0, 0);
         setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
     }
-    if (screen) {
+    if (const auto* surface = windowHandle(); screen && (!surface || surface->screen() != screen)) {
         setScreen(screen);
     }
     setGeometry(bounds);
@@ -301,7 +328,7 @@ void CalculatorWindow::mouseReleaseEvent(QMouseEvent* event)
         event->accept();
         // Keep the window in place for the complete click, without replaying it.
         if (beganOnBackdrop && onBackdrop) {
-            close();
+            dismiss();
         }
         return;
     }
@@ -332,7 +359,7 @@ bool CalculatorWindow::eventFilter(QObject* object, QEvent* event)
     event->accept();
     if (event->type() == QEvent::KeyPress) {
         if (escape) {
-            close();
+            dismiss();
         } else {
             applyKey(*key);
         }
