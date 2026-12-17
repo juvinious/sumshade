@@ -26,6 +26,7 @@ constexpr int legacyFormatVersion = 1;
 constexpr int formatVersion = 2;
 const auto fileName = QStringLiteral("session.json");
 const auto stateNamespace = QStringLiteral("sumshade");
+const auto clearHistoryPreferenceKey = QStringLiteral("clearSavedHistoryOnReset");
 
 template <typename Enum>
 using EnumName = std::pair<Enum, const char*>;
@@ -176,6 +177,7 @@ Session::Session(QString stateDirectory) : stateDirectory_(std::move(stateDirect
 bool Session::load() {
     calculator_ = calc::Calculator{};
     recentHistory_.clear();
+    clearSavedHistoryOnReset_ = false;
     if (!stateDirectory_.startsWith(QLatin1Char('/'))) {
         return false;
     }
@@ -208,12 +210,22 @@ bool Session::load() {
         return false;
     }
     recentHistory_ = std::move(entries);
+    // This optional field does not change the calculator or history formats.
+    // Missing or non-boolean values leave history clearing off.
+    clearSavedHistoryOnReset_ = root.value(clearHistoryPreferenceKey).toBool();
     return true;
+}
+
+bool Session::setClearSavedHistoryOnReset(bool enabled) {
+    clearSavedHistoryOnReset_ = enabled;
+    return save();
 }
 
 bool Session::afterKey(calc::Key key) {
     if (key == calc::Key::Clear) {
-        recentHistory_.clear();
+        if (clearSavedHistoryOnReset_) {
+            recentHistory_.clear();
+        }
     } else if (const auto& completion = calculator_.completion()) {
         if (recentHistory_.size() == historyLimit) {
             recentHistory_.removeFirst();
@@ -255,6 +267,7 @@ bool Session::save() const {
         {QStringLiteral("version"), formatVersion},
         {QStringLiteral("calculator"), state},
         {QStringLiteral("recentHistory"), history},
+        {clearHistoryPreferenceKey, clearSavedHistoryOnReset_},
     };
     const auto data = QJsonDocument(root).toJson(QJsonDocument::Compact);
 

@@ -53,9 +53,13 @@ private slots:
     void roundTripLongExpression();
     void roundTripFullAccumulatorRange();
     void legacySessionMigratesWithoutInventingExpressions();
+    void oldV2HistoryDefaultsToPreserved_data();
+    void oldV2HistoryDefaultsToPreserved();
+    void resetPreferenceRoundTrip();
     void historyOnlyIncludesCompletedCalculations();
     void historyPreservesResultFormatting();
     void historyIsBounded();
+    void clearSavesImmediately_data();
     void clearSavesImmediately();
     void missingSession();
     void invalidSession_data();
@@ -159,6 +163,7 @@ void SessionTest::legacySessionMigratesWithoutInventingExpressions() {
 
     Session session(directory.path());
     QVERIFY(session.load());
+    QVERIFY(!session.clearSavedHistoryOnReset());
     QCOMPARE(session.calculator().calculationDisplay(), "5*2.");
     const HistoryEntry first{std::nullopt, QStringLiteral("-4")};
     const HistoryEntry second{std::nullopt, QStringLiteral("1.28584287000129e-05")};
@@ -169,7 +174,72 @@ void SessionTest::legacySessionMigratesWithoutInventingExpressions() {
     Session restored(directory.path());
     QVERIFY(restored.load());
     QCOMPARE(restored.calculator().display(), "10");
+    QVERIFY(!restored.clearSavedHistoryOnReset());
+    press(restored, {K::Clear});
+    QCOMPARE(restored.calculator().display(), "0");
     expectHistory(restored, {first, second, paired("5*2.", "10")});
+}
+
+void SessionTest::oldV2HistoryDefaultsToPreserved_data() {
+    QTest::addColumn<QByteArray>("preferenceField");
+    QTest::newRow("missing") << QByteArray();
+    QTest::newRow("non-boolean") << QByteArray(R"(,"clearSavedHistoryOnReset":"true")");
+}
+
+void SessionTest::oldV2HistoryDefaultsToPreserved() {
+    QFETCH(QByteArray, preferenceField);
+    const QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile file(sessionFile(directory.path()));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const auto contents = QByteArray(R"({
+        "version": 2,
+        "calculator": {"state":"value", "pending":"none", "value":"3", "display":"3", "prefix":[]},
+        "recentHistory": [{"result":"-4"}, {"expression":"1+2", "result":"3"}]
+    )") + preferenceField + '}';
+    QCOMPARE(file.write(contents), contents.size());
+    file.close();
+
+    Session session(directory.path());
+    QVERIFY(session.load());
+    QVERIFY(!session.clearSavedHistoryOnReset());
+    QCOMPARE(session.calculator().display(), "3");
+    const std::initializer_list<HistoryEntry> expected{
+        {std::nullopt, QStringLiteral("-4")}, paired("1+2", "3"),
+    };
+    expectHistory(session, expected);
+    press(session, {K::Clear});
+    QVERIFY(session.load());
+    QCOMPARE(session.calculator().display(), "0");
+    expectHistory(session, expected);
+}
+
+void SessionTest::resetPreferenceRoundTrip() {
+    const QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto completed = paired("4+5", "9");
+    {
+        Session session(directory.path());
+        QVERIFY(!session.clearSavedHistoryOnReset());
+        press(session, {K::Digit4, K::Add, K::Digit5, K::Equals, K::Digit7, K::Multiply});
+        QVERIFY(session.setClearSavedHistoryOnReset(true));
+        QCOMPARE(session.calculator().calculationDisplay(), "7*");
+        expectHistory(session, {completed});
+    }
+    {
+        Session session(directory.path());
+        QVERIFY(session.load());
+        QVERIFY(session.clearSavedHistoryOnReset());
+        QCOMPARE(session.calculator().calculationDisplay(), "7*");
+        expectHistory(session, {completed});
+        QVERIFY(session.setClearSavedHistoryOnReset(false));
+        expectHistory(session, {completed});
+    }
+    Session restored(directory.path());
+    QVERIFY(restored.load());
+    QVERIFY(!restored.clearSavedHistoryOnReset());
+    QCOMPARE(restored.calculator().calculationDisplay(), "7*");
+    expectHistory(restored, {completed});
 }
 
 void SessionTest::historyOnlyIncludesCompletedCalculations() {
@@ -233,27 +303,47 @@ void SessionTest::historyIsBounded() {
     }
 }
 
+void SessionTest::clearSavesImmediately_data() {
+    QTest::addColumn<bool>("clearHistory");
+    QTest::newRow("default") << false;
+    QTest::newRow("opted-in") << true;
+}
+
 void SessionTest::clearSavesImmediately() {
+    QFETCH(bool, clearHistory);
     const QTemporaryDir directory;
     QVERIFY(directory.isValid());
     Session session(directory.path());
+    if (clearHistory) {
+        QVERIFY(session.setClearSavedHistoryOnReset(true));
+    }
     press(session, {K::Digit5, K::Add, K::Digit3, K::Equals, K::Divide, K::Digit2});
     Session restored(directory.path());
     QVERIFY(restored.load());
-    expectHistory(restored, {paired("5+3", "8")});
+    const auto completed = paired("5+3", "8");
+    expectHistory(restored, {completed});
     QCOMPARE(restored.calculator().calculationDisplay(), "8/2");
 
     // Load again while the session that handled Clear is still alive.
     press(session, {K::Clear});
+    const auto expectAfterClear = [&](const Session& checked) {
+        if (clearHistory) {
+            QVERIFY(checked.recentHistory().isEmpty());
+        } else {
+            expectHistory(checked, {completed});
+        }
+    };
+    expectAfterClear(session);
     QVERIFY(restored.load());
-    QVERIFY(restored.recentHistory().isEmpty());
+    QCOMPARE(restored.clearSavedHistoryOnReset(), clearHistory);
+    expectAfterClear(restored);
     const auto snapshot = restored.calculator().snapshot();
     QCOMPARE(snapshot.display, "0");
     QVERIFY(snapshot.value == 0 && snapshot.state == calc::Calculator::State::Value &&
             snapshot.pending == calc::Calculator::Operation::None && snapshot.prefix.empty());
     press(restored, {K::Digit4, K::Equals});
     QCOMPARE(restored.calculator().display(), "4");
-    QVERIFY(restored.recentHistory().isEmpty());
+    expectAfterClear(restored);
 }
 
 void SessionTest::missingSession() {
@@ -262,6 +352,7 @@ void SessionTest::missingSession() {
     const auto stateDirectory = QDir(directory.path()).filePath(QStringLiteral("new/nested"));
     Session session(stateDirectory);
     QVERIFY(!session.load());
+    QVERIFY(!session.clearSavedHistoryOnReset());
     QCOMPARE(session.calculator().display(), "0");
     QVERIFY(session.recentHistory().isEmpty());
     QVERIFY(!QFile::exists(stateDirectory));
@@ -327,12 +418,14 @@ void SessionTest::invalidSession() {
     QVERIFY(directory.isValid());
     Session session(directory.path());
     press(session, {K::Digit2, K::Add, K::Digit3, K::Equals});
+    QVERIFY(session.setClearSavedHistoryOnReset(true));
     QFile file(sessionFile(directory.path()));
     QVERIFY(file.open(QIODevice::WriteOnly));
     QCOMPARE(file.write(contents), contents.size());
     file.close();
 
     QVERIFY(!session.load());
+    QVERIFY(!session.clearSavedHistoryOnReset());
     QCOMPARE(session.calculator().display(), "0");
     QVERIFY(session.recentHistory().isEmpty());
     press(session, {K::Digit3, K::Add, K::Digit4, K::Equals});
@@ -354,8 +447,10 @@ void SessionTest::writeFailureDoesNotStopCalculation() {
         QVERIFY(!session.afterKey(key));
     }
     QCOMPARE(session.calculator().display(), "5");
-    expectHistory(session, {paired("8-3", "5")});
     QVERIFY(QFileInfo(path).isDir());
+    QVERIFY(!session.setClearSavedHistoryOnReset(true));
+    QVERIFY(session.clearSavedHistoryOnReset());
+    expectHistory(session, {paired("8-3", "5")});
 
     session.calculator().press(K::Clear);
     QVERIFY(!session.afterKey(K::Clear));

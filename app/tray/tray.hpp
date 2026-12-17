@@ -22,9 +22,12 @@ public:
     // The window must outlive the tray. The availability probe can be replaced
     // to exercise the lifecycle without a desktop tray host. When History
     // opens, the provider supplies the current entries in oldest-first order.
+    // Supply the loaded preference and a handler for user changes.
     explicit Tray(CalculatorWindow& window,
                   std::function<bool()> isAvailable = QSystemTrayIcon::isSystemTrayAvailable,
-                  RecentHistoryProvider recentHistory = {});
+                  RecentHistoryProvider recentHistory = {},
+                  bool clearSavedHistoryOnReset = false,
+                  std::function<void(bool)> setClearSavedHistoryOnReset = {});
 
     // Adapter for result-only callers, pending application/session wiring.
     using RecentResultsProvider = std::function<QStringList()>;
@@ -32,14 +35,18 @@ public:
          RecentResultsProvider recentResults);
     ~Tray() override;
 
+    // The next opening always reads fresh data; update an already-open menu too.
+    void refreshVisibleHistory();
+
 private:
-    void showInformation(const QString& title, const QString& text, bool showRepositoryLink);
+    class HistoryMenu;
+    void showAbout();
 
     CalculatorWindow& window_;
     QDialog information_;
     QLabel* informationText_;
-    QLabel* repositoryLink_;
     QMenu menu_;
+    HistoryMenu* history_;
     QSystemTrayIcon icon_;
 };
 
