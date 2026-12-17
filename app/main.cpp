@@ -19,6 +19,8 @@ int main(int argc, char* argv[])
     });
     window.showAtStartup();
     sumshade::Tray tray(window, QSystemTrayIcon::isSystemTrayAvailable,
-                        [&session] { return session.recentResults(); });
+                        sumshade::Tray::RecentHistoryProvider{[&session] {
+                            return session.recentHistory();
+                        }});
     return app.exec();
 }

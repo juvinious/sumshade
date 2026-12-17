@@ -21,13 +21,13 @@ import sys
 path, expected_history, mode = sys.argv[1:]
 with open(path, encoding="utf-8") as state_file:
     saved = json.load(state_file)
-if saved["version"] != 1:
-    sys.exit(f"{path}: expected version 1, got {saved['version']!r}")
-history = saved["recentResults"]
+if saved["version"] != 2:
+    sys.exit(f"{path}: expected version 2, got {saved['version']!r}")
+history = saved["recentHistory"]
 if history != json.loads(expected_history):
-    sys.exit(f"{path}: expected recent results {expected_history}, got {history!r}")
+    sys.exit(f"{path}: expected recent history {expected_history}, got {history!r}")
 if mode == "reset":
-    default = {"state": "value", "pending": "none", "display": "0", "value": "0"}
+    default = {"state": "value", "pending": "none", "display": "0", "value": "0", "prefix": []}
     if saved["calculator"] != default:
         sys.exit(f"{path}: expected a default calculator snapshot, got {saved['calculator']!r}")
 PY
@@ -38,35 +38,36 @@ state_file="$state_home/sumshade/session.json"
 [[ ! -e "$state_file" ]] || fail 'expected no state for the first launch'
 start_app "$state_home"
 expect_display 0
-click_key 1 0 # 7
-click_key 2 3 # +
-expect_display '7+'
-press 8 period
-expect_display '7+8.'
+press 5 plus 5 plus 2 0
+click_key 0 3 # ×
+expect_display '5+5+20*'
+press 3
+expect_display '5+5+20*3'
 close_with_escape
+expect_saved '[]' # No intermediate results, even after writing the pending expression.
 
 start_app "$state_home"
-expect_display '7+8.'
-press 5
-expect_display '7+8.5'
+expect_display '5+5+20*3'
+press 0
+expect_display '5+5+20*30'
 click_key 3 3 # =
-expect_display 15.5
+expect_display 610
 close_with_escape
-expect_saved '["15.5"]'
+expect_saved '[{"expression":"5+5+20*30","result":"610"}]'
 
 start_app "$state_home"
-expect_display 15.5
+expect_display 610
 press asterisk 2 Return
-expect_display 31
+expect_display 1220
 close_with_escape
-# Appending a new result in the fresh process must retain the old one once.
-expect_saved '["15.5", "31"]'
-printf 'Session restart: missing state, pending arithmetic, and retained results passed.\n'
+# Appending a pair in the fresh process must retain the old one exactly once.
+expect_saved '[{"expression":"5+5+20*30","result":"610"},{"expression":"610*2","result":"1220"}]'
+printf 'Session restart: missing state, full pending expression, and retained pairs passed.\n'
 
 start_app "$state_home"
-expect_display 31
+expect_display 1220
 press minus 2
-expect_display '31-2'
+expect_display '1220-2'
 click_key 0 0 # AC, with both a pending operation and nonempty history.
 expect_display 0
 close_with_escape
@@ -79,7 +80,7 @@ expect_display 6
 press plus 3 Return asterisk 4
 expect_display '9*4'
 close_with_escape
-expect_saved '["9"]'
+expect_saved '[{"expression":"6+3","result":"9"}]'
 
 start_app "$state_home"
 expect_display '9*4'
@@ -116,9 +117,29 @@ expect_display 0
 press 2 plus 3 Return
 expect_display 5
 close_with_escape
-expect_saved '["5"]'
+expect_saved '[{"expression":"2+3","result":"5"}]'
 cmp -s -- "$old_state_original" "$old_state_file" || fail 'old-name state was changed or removed'
-printf 'Session restart: started fresh, saved only Sumshade results, and left old-name state unchanged.\n'
+printf 'Session restart: started fresh, saved only Sumshade pairs, and left old-name state unchanged.\n'
+
+state_home="$scratch/legacy"
+state_file="$state_home/sumshade/session.json"
+mkdir -p -- "${state_file%/*}"
+cp -- "$old_state_original" "$state_file"
+start_app "$state_home"
+expect_display '12.5*'
+press 2 equal
+expect_display 25
+close_with_escape
+legacy_and_pair='[{"result":"-4"},{"result":"12.5"},{"expression":"12.5*2","result":"25"}]'
+expect_saved "$legacy_and_pair"
+
+start_app "$state_home"
+expect_display 25
+press slash 0 KP_Enter
+expect_display '<error>'
+close_with_escape
+expect_saved "$legacy_and_pair"
+printf 'Session restart: v1 results migrated without expressions and failed evaluation added no pair.\n'
 
 state_home="$scratch/malformed"
 state_file="$state_home/sumshade/session.json"
@@ -133,7 +154,7 @@ close_with_escape
 start_app "$state_home"
 expect_display 7
 close_with_escape
-expect_saved '["7"]'
+expect_saved '[{"expression":"9-2","result":"7"}]'
 printf 'Session restart: malformed state recovered and was replaced with usable state.\n'
 
 state_home="$scratch/write-failure"

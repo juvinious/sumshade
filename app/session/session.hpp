@@ -1,7 +1,8 @@
 #pragma once
 
-#include <QStringList>
+#include <QList>
 
+#include "app/history_entry.hpp"
 #include "core/calculator.hpp"
 
 namespace sumshade {
@@ -22,14 +23,15 @@ public:
     // Call once, immediately after calculator().press(key). A failed write
     // returns false without rolling back the in-memory state or history.
     bool afterKey(calc::Key key);
-    const QStringList& recentResults() const { return recentResults_; }
+    // Oldest first; legacy records retain only their original result text.
+    const QList<HistoryEntry>& recentHistory() const { return recentHistory_; }
 
 private:
     bool save() const;
 
     QString stateDirectory_;
     calc::Calculator calculator_;
-    QStringList recentResults_;
+    QList<HistoryEntry> recentHistory_;
 };
 
 } // namespace sumshade
