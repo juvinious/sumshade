@@ -36,9 +36,9 @@ Enter `2`, `+`, `3` to see `2+3`, then evaluate to get `5`. Calculator keys stil
 
 ## Local session and recent results
 
-Closing is not a reset. Sumshade saves to a local `session.json` after calculator input and restores the display and unfinished operation on launch. It keeps up to 32 recent completed results, but has no history browser. `AC` and the Clear bindings reset the display to `0`, cancel pending arithmetic, and empty the saved results. If state is missing or invalid, Sumshade starts at `0`; if a save fails, changes may not survive relaunch.
+Closing is not a reset. Sumshade saves its session after calculator input and restores the display and any unfinished operation on launch. It saves to `$XDG_STATE_HOME/sumshade/session.json` when `XDG_STATE_HOME` is an absolute path, or to `$HOME/.local/state/sumshade/session.json` when it is unset, empty, or relative.
 
-**Coming from QuickCalc?** Sumshade uses your existing session in place. See [migration from QuickCalc](docs/migration.md) for the state path and how to update launchers and window rules.
+Sumshade keeps up to 32 recent completed results, but has no history browser. `AC` and the Clear bindings reset the display to `0`, cancel pending arithmetic, and empty the saved results. If state is missing or invalid, Sumshade starts at `0`; if a save fails, changes may not survive relaunch.
 
 ## More information
 
