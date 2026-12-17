@@ -34,7 +34,7 @@ PY
 }
 
 state_home="$scratch/restarts"
-state_file="$state_home/quickcalc/session.json"
+state_file="$state_home/sumshade/session.json"
 [[ ! -e "$state_file" ]] || fail 'expected no state for the first launch'
 start_app "$state_home"
 expect_display 0
@@ -96,45 +96,32 @@ close_with_escape
 expect_saved '[]'
 printf 'Session restart: AC and keyboard Delete both reset across launches.\n'
 
-# Seed each Clear test with a fresh copy of the synthetic QuickCalc v1 session.
-# Only write to the copy in the retained storage namespace.
-legacy_fixture="$gui_dir/fixtures/quickcalc-session-v1.json"
-for clear in AC Delete; do
-    state_home="$scratch/legacy-$clear"
-    state_file="$state_home/quickcalc/session.json"
-    mkdir -p -- "${state_file%/*}"
-    cp -- "$legacy_fixture" "$state_file"
-    start_app "$state_home"
-    expect_display '12.5*'
-    close_with_escape
-    cmp -s -- "$legacy_fixture" "$state_file" || fail 'dismissal modified legacy state'
-
-    start_app "$state_home"
-    expect_display '12.5*'
-    click_key 3 1 # 2
-    expect_display '12.5*2'
-    press Return
-    expect_display 25
-    expect_saved '["-4", "12.5", "25"]'
-    press minus 2
-    expect_display '25-2'
-    case "$clear" in
-        AC) click_key 0 0 ;;
-        Delete) press Delete ;;
-    esac
-    expect_display 0
-    expect_saved '[]' reset
-    close_with_escape
-
-    start_app "$state_home"
-    expect_display 0
-    expect_saved '[]' reset
-    close_with_escape
-    printf 'Session restart: Sumshade restored the QuickCalc v1 expression and history; %s cleared both across relaunch.\n' "$clear"
-done
+# A valid session under the old name must not affect a fresh Sumshade launch.
+state_home="$scratch/isolation"
+state_file="$state_home/sumshade/session.json"
+old_state_file="$state_home/quickcalc/session.json"
+old_state_original="$scratch/old-session-original.json"
+mkdir -p -- "${old_state_file%/*}"
+cat > "$old_state_original" <<'JSON'
+{
+  "version": 1,
+  "calculator": {"state": "awaiting-operand", "pending": "multiply", "display": "12.5", "value": "12.5"},
+  "recentResults": ["-4", "12.5"]
+}
+JSON
+cp -- "$old_state_original" "$old_state_file"
+[[ ! -e "$state_file" ]] || fail 'expected no Sumshade state for the isolation check'
+start_app "$state_home"
+expect_display 0
+press 2 plus 3 Return
+expect_display 5
+close_with_escape
+expect_saved '["5"]'
+cmp -s -- "$old_state_original" "$old_state_file" || fail 'old-name state was changed or removed'
+printf 'Session restart: started fresh, saved only Sumshade results, and left old-name state unchanged.\n'
 
 state_home="$scratch/malformed"
-state_file="$state_home/quickcalc/session.json"
+state_file="$state_home/sumshade/session.json"
 mkdir -p -- "${state_file%/*}"
 printf '{"version":1,' > "$state_file"
 start_app "$state_home"
@@ -150,7 +137,7 @@ expect_saved '["7"]'
 printf 'Session restart: malformed state recovered and was replaced with usable state.\n'
 
 state_home="$scratch/write-failure"
-state_file="$state_home/quickcalc/session.json"
+state_file="$state_home/sumshade/session.json"
 mkdir -p -- "$state_file" # A directory in place of the file also blocks writes as root.
 start_app "$state_home"
 expect_display 0
@@ -158,4 +145,8 @@ press 8 slash 2 Return
 expect_display 4
 close_with_escape
 [[ -d "$state_file" ]] || fail 'expected the directory blocking writes to remain intact'
-printf 'Session restart: calculation and dismissal worked when writes failed.\n'
+
+start_app "$state_home"
+expect_display 0
+close_with_escape
+printf 'Session restart: failed writes did not stop calculation or persist it across relaunch.\n'
