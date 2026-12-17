@@ -52,15 +52,19 @@ private slots:
     void showsSumshadeName();
     void arithmetic_data();
     void arithmetic();
+    void evaluatesFullExpression_data();
+    void evaluatesFullExpression();
     void editingAndDismissalWhileButtonFocused();
     void divideByZeroAndRecover();
     void loadedCalculatorAndPressCallback();
     void longExpressionStaysCopyable();
+    void preloadedDisplayExceedsLineEditDefaultLimit();
     void framelessDismissal();
     void overlayDismissal_data();
     void overlayDismissal();
     void simulatedTrayLifecycle_data();
     void simulatedTrayLifecycle();
+    void trayHistoryCopiesLegacyResultAndFullPair();
     void simulatedTrayMenuDialogs();
 
 public slots:
@@ -135,6 +139,61 @@ void CalculatorWindowTest::arithmetic()
     QCOMPARE(display->text(), expected);
 }
 
+void CalculatorWindowTest::evaluatesFullExpression_data()
+{
+    QTest::addColumn<Qt::Key>("submission");
+    QTest::newRow("button") << Qt::Key_unknown;
+    QTest::newRow("keyboard-equals") << Qt::Key_Equal;
+    QTest::newRow("return") << Qt::Key_Return;
+    QTest::newRow("keypad-enter") << Qt::Key_Enter;
+}
+
+void CalculatorWindowTest::evaluatesFullExpression()
+{
+    QFETCH(Qt::Key, submission);
+    const QTemporaryDir state;
+    QVERIFY(state.isValid());
+    sumshade::Session session(state.path());
+    CalculatorWindow window(&session.calculator(), [&](calc::Key key) {
+        QVERIFY(session.afterKey(key));
+    });
+    window.showAtStartup(false);
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* display = window.findChild<QLineEdit*>(QStringLiteral("display"));
+    auto* equals = findButton(window, QStringLiteral("="));
+    QVERIFY(display && equals);
+
+    const auto expression = QStringLiteral("5+5+20*30");
+    QString entered;
+    for (const auto key : expression) {
+        if (submission == Qt::Key_unknown) {
+            auto* button = findButton(window, buttonLabel(key));
+            QVERIFY(button);
+            QTest::mouseClick(button, Qt::LeftButton);
+        } else {
+            QTest::keyClicks(display, QString(key));
+        }
+        entered += key;
+        QCOMPARE(display->text(), entered);
+        QVERIFY(session.recentHistory().isEmpty());
+    }
+
+    const auto submit = [&] {
+        if (submission == Qt::Key_unknown) {
+            QTest::mouseClick(equals, Qt::LeftButton);
+        } else {
+            QTest::keyClick(display, submission,
+                            submission == Qt::Key_Enter ? Qt::KeypadModifier : Qt::NoModifier);
+        }
+    };
+    submit();
+    QCOMPARE(display->text(), QStringLiteral("610"));
+    submit(); // Repeated submission must not add a second pair.
+    QCOMPARE(session.recentHistory().size(), 1);
+    QCOMPARE(session.recentHistory().first().expression, std::optional{expression});
+    QCOMPARE(session.recentHistory().first().result, display->text());
+}
+
 void CalculatorWindowTest::editingAndDismissalWhileButtonFocused()
 {
     CalculatorWindow window;
@@ -170,20 +229,30 @@ void CalculatorWindowTest::editingAndDismissalWhileButtonFocused()
 
 void CalculatorWindowTest::divideByZeroAndRecover()
 {
-    CalculatorWindow window;
+    const QTemporaryDir state;
+    QVERIFY(state.isValid());
+    sumshade::Session session(state.path());
+    CalculatorWindow window(&session.calculator(), [&](calc::Key key) {
+        QVERIFY(session.afterKey(key));
+    });
     window.showAtStartup();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     auto* display = window.findChild<QLineEdit*>(QStringLiteral("display"));
     QVERIFY(display);
 
-    QTest::keyClicks(display, QStringLiteral("9/0"));
+    QTest::keyClicks(display, QStringLiteral("4+5=1+9/0"));
+    QCOMPARE(display->text(), QStringLiteral("1+9/0"));
+    QCOMPARE(session.recentHistory().size(), 1);
     QTest::keyClick(display, Qt::Key_Return);
     const auto error = display->text();
     QVERIFY2(error.contains(QStringLiteral("error"), Qt::CaseInsensitive) ||
                  error.contains(QStringLiteral("zero"), Qt::CaseInsensitive),
              qPrintable(error));
+    QCOMPARE(session.recentHistory().size(), 1);
+    QCOMPARE(session.recentHistory().first().result, QStringLiteral("9"));
     QTest::keyClick(display, Qt::Key_C);
     QCOMPARE(display->text(), QStringLiteral("0"));
+    QVERIFY(session.recentHistory().isEmpty());
     QTest::keyClicks(display, QStringLiteral("1+2"));
     QTest::keyClick(display, Qt::Key_Return);
     QCOMPARE(display->text(), QStringLiteral("3"));
@@ -244,7 +313,8 @@ void CalculatorWindowTest::longExpressionStaysCopyable()
     QVERIFY(display->isReadOnly());
     const QSize windowSize = window.size();
     const QSize displaySize = display->size();
-    const auto expression = QStringLiteral("123456789012345+987654321098765");
+    const auto expression = QStringLiteral("100") + QStringLiteral("+1").repeated(27) +
+                            QStringLiteral("+23");
     QVERIFY(display->fontMetrics().horizontalAdvance(expression) > display->width());
 
     QTest::keyClicks(display, expression);
@@ -253,6 +323,15 @@ void CalculatorWindowTest::longExpressionStaysCopyable()
     QCOMPARE(window.size(), windowSize);
     QCOMPARE(display->size(), displaySize);
 
+    // Check the rendered viewport, not just the logical caret position.
+    const QPoint left(0, display->height() / 2);
+    const auto endIsVisible = [&] {
+        (void)display->grab(); // QLineEdit updates its horizontal offset when it paints.
+        const auto caret = display->inputMethodQuery(Qt::ImCursorRectangle).toRect().center();
+        return display->rect().contains(caret) && display->cursorPositionAt(left) > 0;
+    };
+    QVERIFY(endIsVisible());
+
     // Navigate to the hidden start, then select and copy the whole expression.
     QTest::keyClick(display, Qt::Key_Home);
     QCOMPARE(display->cursorPosition(), 0);
@@ -260,9 +339,35 @@ void CalculatorWindowTest::longExpressionStaysCopyable()
     QCOMPARE(display->selectedText(), expression);
     QTest::keyClick(display, Qt::Key_C, Qt::ControlModifier);
     QCOMPARE(QApplication::clipboard()->text(), expression);
-    QTest::keyClick(display, Qt::Key_Backspace);
+    QTest::keyClick(display, Qt::Key_Home);
+    QTest::keyClick(display, Qt::Key_Backspace); // Calculator edit, not a cursor-based edit.
     QCOMPARE(display->text(), expression.chopped(1));
     QCOMPARE(display->cursorPosition(), expression.size() - 1);
+    QVERIFY(endIsVisible());
+    auto* three = findButton(window, QStringLiteral("3"));
+    QVERIFY(three);
+    QTest::mouseClick(three, Qt::LeftButton);
+    QCOMPARE(window.focusWidget(), static_cast<QWidget*>(three));
+    QCOMPARE(display->text(), expression);
+    QVERIFY(endIsVisible());
+    QTest::keyClick(three, Qt::Key_Equal);
+    QCOMPARE(display->text(), QStringLiteral("150"));
+}
+
+void CalculatorWindowTest::preloadedDisplayExceedsLineEditDefaultLimit()
+{
+    using calc::Key;
+    calc::Calculator calculator;
+    constexpr int additions = 17000;
+    calculator.press(Key::Digit1);
+    for (int i = 0; i < additions; ++i) {
+        calculator.press(Key::Add);
+        calculator.press(Key::Digit1);
+    }
+    CalculatorWindow window(&calculator);
+    const auto* display = window.findChild<QLineEdit*>(QStringLiteral("display"));
+    QVERIFY(display);
+    QCOMPARE(display->text(), QStringLiteral("1") + QStringLiteral("+1").repeated(additions));
 }
 
 void CalculatorWindowTest::framelessDismissal()
@@ -430,7 +535,9 @@ void CalculatorWindowTest::simulatedTrayLifecycle()
         QTest::keyClicks(display, QStringLiteral("8"));
         QTest::keyClick(display, Qt::Key_Return);
         QCOMPARE(display->text(), QStringLiteral("15"));
-        QCOMPARE(session.recentResults(), QStringList{QStringLiteral("15")});
+        QCOMPARE(session.recentHistory().size(), 1);
+        QCOMPARE(session.recentHistory().first().expression, std::optional{QStringLiteral("7+8")});
+        QCOMPARE(session.recentHistory().first().result, QStringLiteral("15"));
         QTest::keyClick(display, Qt::Key_Escape);
         QVERIFY(!window.isVisible());
         QCOMPARE(lastWindowClosed.count(), 0);
@@ -442,6 +549,62 @@ void CalculatorWindowTest::simulatedTrayLifecycle()
     QCOMPARE(QApplication::exec(), 0);
     QCOMPARE(quitTriggered, hasTrayHost);
     QCOMPARE(lastWindowClosed.count(), hasTrayHost ? 0 : 1);
+}
+
+void CalculatorWindowTest::trayHistoryCopiesLegacyResultAndFullPair()
+{
+    const QTemporaryDir state;
+    QVERIFY(state.isValid());
+    QFile file(state.filePath(QStringLiteral("session.json")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QByteArray legacy = R"({
+        "version": 1,
+        "calculator": {"state":"value", "pending":"none", "value":"0", "display":"0"},
+        "recentResults": ["-4"]
+    })";
+    QCOMPARE(file.write(legacy), legacy.size());
+    file.close();
+
+    sumshade::Session session(state.path());
+    QVERIFY(session.load());
+    CalculatorWindow window(&session.calculator(), [&](calc::Key key) {
+        QVERIFY(session.afterKey(key));
+    });
+    sumshade::Tray tray(window, QSystemTrayIcon::isSystemTrayAvailable,
+                        sumshade::Tray::RecentHistoryProvider{[&session] {
+                            return session.recentHistory();
+                        }});
+    auto* icon = tray.findChild<QSystemTrayIcon*>();
+    auto* display = window.findChild<QLineEdit*>(QStringLiteral("display"));
+    QVERIFY(icon && icon->contextMenu() && display);
+    auto* menu = icon->contextMenu();
+    QVERIFY(menu->actions().size() > 2);
+    auto* history = menu->actions().at(2)->menu();
+    QVERIFY(history);
+
+    // Verify the widget behavior with offscreen mouse events; this does not
+    // cover real tray-host click routing.
+    window.showAtStartup(false);
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QTest::keyClicks(display, QStringLiteral("5+5+20*30+1=7+"));
+    window.hide();
+    const auto copy = [&](int row, Qt::MouseButton button, const QString& expected) {
+        QApplication::clipboard()->setText(QStringLiteral("before copy"));
+        menu->popup(QPoint(0, 0));
+        history->popup(QPoint(menu->width(), 0));
+        QCOMPARE(history->actions().size(), 2);
+        QCOMPARE(history->actions().first()->text(), QStringLiteral("5+5+20*30+… = 611"));
+        QCOMPARE(history->actions().last()->text(), QStringLiteral("-4"));
+        QTest::mouseClick(history, button, Qt::NoModifier,
+                          history->actionGeometry(history->actions().at(row)).center());
+        QCOMPARE(QApplication::clipboard()->text(), expected);
+        QVERIFY(!window.isVisible());
+        QCOMPARE(display->text(), QStringLiteral("7+"));
+    };
+    copy(0, Qt::LeftButton, QStringLiteral("611"));
+    copy(0, Qt::RightButton, QStringLiteral("5+5+20*30+1 = 611"));
+    copy(1, Qt::LeftButton, QStringLiteral("-4"));
+    copy(1, Qt::RightButton, QStringLiteral("-4"));
 }
 
 void CalculatorWindowTest::simulatedTrayMenuDialogs()

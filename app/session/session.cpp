@@ -22,8 +22,8 @@ namespace {
 using State = calc::Calculator::State;
 using Operation = calc::Calculator::Operation;
 
-constexpr int formatVersion = 1;
-constexpr qint64 maxFileBytes = 8192;
+constexpr int legacyFormatVersion = 1;
+constexpr int formatVersion = 2;
 const auto fileName = QStringLiteral("session.json");
 const auto stateNamespace = QStringLiteral("sumshade");
 
@@ -102,6 +102,71 @@ bool validResultText(const QString& text) {
     return number.match(text).hasMatch();
 }
 
+bool decodeSnapshot(const QJsonObject& state, int version, calc::Calculator::Snapshot& snapshot) {
+    if (!decodeEnum(state.value(QStringLiteral("state")), stateNames, snapshot.state) ||
+        !decodeEnum(state.value(QStringLiteral("pending")), operationNames, snapshot.pending) ||
+        !decodeValue(state.value(QStringLiteral("value")), snapshot.value)) {
+        return false;
+    }
+    snapshot.display = state.value(QStringLiteral("display")).toString().toStdString();
+    if (version == legacyFormatVersion) {
+        // The core upgrades a legacy snapshot with only one pending operator.
+        return true;
+    }
+
+    const auto encodedPrefix = state.value(QStringLiteral("prefix"));
+    if (!encodedPrefix.isArray()) {
+        return false;
+    }
+    const auto prefix = encodedPrefix.toArray();
+    if (snapshot.pending != Operation::None && prefix.isEmpty()) {
+        return false;
+    }
+    snapshot.prefix.reserve(prefix.size());
+    for (const auto& value : prefix) {
+        const auto operand = value.toObject();
+        const auto text = operand.value(QStringLiteral("text")).toString();
+        Operation followedBy;
+        if (text.isEmpty() ||
+            !decodeEnum(operand.value(QStringLiteral("followedBy")), operationNames, followedBy)) {
+            return false;
+        }
+        snapshot.prefix.push_back({text.toStdString(), followedBy});
+    }
+    return true;
+}
+
+bool decodeHistory(const QJsonArray& history, int version, QList<HistoryEntry>& entries) {
+    if (history.size() > Session::historyLimit) {
+        return false;
+    }
+    // Expressions are display-only, like results. Check the core's character
+    // set without parsing the arithmetic or changing any of the stored text.
+    static const QRegularExpression expressionText(QStringLiteral(R"(\A[0-9e.+*/-]+\z)"));
+    for (const auto& value : history) {
+        HistoryEntry entry;
+        if (version == legacyFormatVersion) {
+            entry.result = value.toString();
+        } else {
+            const auto record = value.toObject();
+            entry.result = record.value(QStringLiteral("result")).toString();
+            const auto expression = record.value(QStringLiteral("expression"));
+            if (!expression.isUndefined()) {
+                const auto text = expression.toString();
+                if (!expressionText.match(text).hasMatch()) {
+                    return false;
+                }
+                entry.expression = text;
+            }
+        }
+        if (!validResultText(entry.result)) {
+            return false;
+        }
+        entries.append(std::move(entry));
+    }
+    return true;
+}
+
 } // namespace
 
 Session::Session() : Session(defaultStateDirectory()) {}
@@ -110,7 +175,7 @@ Session::Session(QString stateDirectory) : stateDirectory_(std::move(stateDirect
 
 bool Session::load() {
     calculator_ = calc::Calculator{};
-    recentResults_.clear();
+    recentHistory_.clear();
     if (!stateDirectory_.startsWith(QLatin1Char('/'))) {
         return false;
     }
@@ -119,53 +184,42 @@ bool Session::load() {
     if (!QFileInfo(file).isFile() || !file.open(QIODevice::ReadOnly)) {
         return false;
     }
-    const auto data = file.read(maxFileBytes + 1);
-    if (file.error() != QFileDevice::NoError || data.size() > maxFileBytes) {
+    // A history count limit no longer bounds the bytes: each saved expression
+    // can be long. Don't discard a session just because it exceeds the old
+    // result-only file size limit.
+    const auto data = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
         return false;
     }
     const auto root = QJsonDocument::fromJson(data).object();
-    if (root.value(QStringLiteral("version")).toInt(-1) != formatVersion ||
-        !root.value(QStringLiteral("calculator")).isObject() ||
-        !root.value(QStringLiteral("recentResults")).isArray()) {
+    const int version = root.value(QStringLiteral("version")).toInt(-1);
+    if (version != legacyFormatVersion && version != formatVersion) {
         return false;
     }
-
-    const auto state = root.value(QStringLiteral("calculator")).toObject();
+    const auto state = root.value(QStringLiteral("calculator"));
+    const auto historyKey = version == legacyFormatVersion ? QStringLiteral("recentResults")
+                                                           : QStringLiteral("recentHistory");
+    const auto history = root.value(historyKey);
     calc::Calculator::Snapshot snapshot{};
-    if (!decodeEnum(state.value(QStringLiteral("state")), stateNames, snapshot.state) ||
-        !decodeEnum(state.value(QStringLiteral("pending")), operationNames, snapshot.pending) ||
-        !decodeValue(state.value(QStringLiteral("value")), snapshot.value)) {
+    QList<HistoryEntry> entries;
+    if (!state.isObject() || !history.isArray() ||
+        !decodeSnapshot(state.toObject(), version, snapshot) ||
+        !decodeHistory(history.toArray(), version, entries) || !calculator_.restore(snapshot)) {
         return false;
     }
-    snapshot.display = state.value(QStringLiteral("display")).toString().toStdString();
-
-    const auto history = root.value(QStringLiteral("recentResults")).toArray();
-    if (history.size() > historyLimit) {
-        return false;
-    }
-    QStringList results;
-    for (const auto& entry : history) {
-        const auto text = entry.toString();
-        if (!validResultText(text)) {
-            return false;
-        }
-        results.append(text);
-    }
-    if (!calculator_.restore(snapshot)) {
-        return false;
-    }
-    recentResults_ = std::move(results);
+    recentHistory_ = std::move(entries);
     return true;
 }
 
 bool Session::afterKey(calc::Key key) {
     if (key == calc::Key::Clear) {
-        recentResults_.clear();
-    } else if (calculator_.completedCalculation()) {
-        if (recentResults_.size() == historyLimit) {
-            recentResults_.removeFirst();
+        recentHistory_.clear();
+    } else if (const auto& completion = calculator_.completion()) {
+        if (recentHistory_.size() == historyLimit) {
+            recentHistory_.removeFirst();
         }
-        recentResults_.append(QString::fromStdString(calculator_.display()));
+        recentHistory_.append(HistoryEntry{QString::fromStdString(completion->expression),
+                                           QString::fromStdString(completion->result)});
     }
     return save();
 }
@@ -175,16 +229,32 @@ bool Session::save() const {
         return false;
     }
     const auto snapshot = calculator_.snapshot();
+    QJsonArray prefix;
+    for (const auto& operand : snapshot.prefix) {
+        prefix.append(QJsonObject{
+            {QStringLiteral("text"), QString::fromStdString(operand.text)},
+            {QStringLiteral("followedBy"), encodeEnum(operand.followedBy, operationNames)},
+        });
+    }
     const QJsonObject state{
         {QStringLiteral("state"), encodeEnum(snapshot.state, stateNames)},
         {QStringLiteral("pending"), encodeEnum(snapshot.pending, operationNames)},
         {QStringLiteral("display"), QString::fromStdString(snapshot.display)},
         {QStringLiteral("value"), QString::fromStdString(encodeValue(snapshot.value))},
+        {QStringLiteral("prefix"), prefix},
     };
+    QJsonArray history;
+    for (const auto& entry : recentHistory_) {
+        QJsonObject record{{QStringLiteral("result"), entry.result}};
+        if (entry.expression) {
+            record.insert(QStringLiteral("expression"), *entry.expression);
+        }
+        history.append(record);
+    }
     const QJsonObject root{
         {QStringLiteral("version"), formatVersion},
         {QStringLiteral("calculator"), state},
-        {QStringLiteral("recentResults"), QJsonArray::fromStringList(recentResults_)},
+        {QStringLiteral("recentHistory"), history},
     };
     const auto data = QJsonDocument(root).toJson(QJsonDocument::Compact);
 

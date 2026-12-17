@@ -13,6 +13,7 @@
 
 namespace {
 
+using sumshade::HistoryEntry;
 using sumshade::Session;
 using K = calc::Key;
 
@@ -27,6 +28,21 @@ void press(Session& session, std::initializer_list<K> keys) {
     }
 }
 
+HistoryEntry paired(const char* expression, const char* result) {
+    return {QString::fromLatin1(expression), QString::fromLatin1(result)};
+}
+
+void expectHistory(const Session& session, std::initializer_list<HistoryEntry> expected) {
+    const auto& history = session.recentHistory();
+    QCOMPARE(history.size(), qsizetype(expected.size()));
+    qsizetype i = 0;
+    for (const auto& entry : expected) {
+        QCOMPARE(history.at(i).expression, entry.expression);
+        QCOMPARE(history.at(i).result, entry.result);
+        ++i;
+    }
+}
+
 } // namespace
 
 class SessionTest : public QObject {
@@ -34,7 +50,9 @@ class SessionTest : public QObject {
 
 private slots:
     void roundTripUnfinishedCalculation();
+    void roundTripLongExpression();
     void roundTripFullAccumulatorRange();
+    void legacySessionMigratesWithoutInventingExpressions();
     void historyOnlyIncludesCompletedCalculations();
     void historyPreservesResultFormatting();
     void historyIsBounded();
@@ -59,19 +77,53 @@ void SessionTest::roundTripUnfinishedCalculation() {
     {
         Session restored(directory.path());
         QVERIFY(restored.load());
-        QCOMPARE(restored.calculator().display(), "0.333333333333333");
+        QCOMPARE(restored.calculator().calculationDisplay(), "0.333333333333333*");
         QVERIFY(restored.calculator().snapshot().value == unrounded);
-        QCOMPARE(restored.recentResults(), QStringList{QStringLiteral("0.333333333333333")});
-        press(restored, {K::Digit3, K::Decimal});
+        expectHistory(restored, {paired("1/3", "0.333333333333333")});
+        press(restored, {K::Digit3, K::Decimal, K::Add});
+        QCOMPARE(restored.calculator().calculationDisplay(), "0.333333333333333*3.+");
     }
     Session restored(directory.path());
     QVERIFY(restored.load());
-    QCOMPARE(restored.calculator().display(), "3.");
+    QCOMPARE(restored.calculator().calculationDisplay(), "0.333333333333333*3.+");
     QVERIFY(restored.calculator().snapshot().value == unrounded);
+    press(restored, {K::Digit0, K::Decimal});
+    QCOMPARE(restored.calculator().calculationDisplay(), "0.333333333333333*3.+0.");
     press(restored, {K::Equals});
     QCOMPARE(restored.calculator().display(), "1");
-    const QStringList expected{QStringLiteral("0.333333333333333"), QStringLiteral("1")};
-    QCOMPARE(restored.recentResults(), expected);
+    expectHistory(restored, {paired("1/3", "0.333333333333333"),
+                             paired("0.333333333333333*3.+0.", "1")});
+}
+
+void SessionTest::roundTripLongExpression() {
+    const QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    constexpr int additions = 17000;
+    const auto expression = QStringLiteral("1") + QStringLiteral("+1").repeated(additions);
+    {
+        Session session(directory.path());
+        auto& calculator = session.calculator();
+        // Save the final key only to quickly create a sizable pending snapshot.
+        calculator.press(K::Digit1);
+        for (int i = 0; i < additions; ++i) {
+            calculator.press(K::Add);
+            calculator.press(K::Digit1);
+        }
+        QVERIFY(session.afterKey(K::Digit1));
+        QVERIFY(QFileInfo(sessionFile(directory.path())).size() > 8192);
+    }
+    {
+        Session restored(directory.path());
+        QVERIFY(restored.load());
+        QCOMPARE(QString::fromStdString(restored.calculator().calculationDisplay()), expression);
+        QVERIFY(restored.recentHistory().isEmpty());
+        press(restored, {K::Equals});
+    }
+    Session restored(directory.path());
+    QVERIFY(restored.load());
+    const auto result = QString::number(additions + 1);
+    QCOMPARE(QString::fromStdString(restored.calculator().display()), result);
+    expectHistory(restored, {{expression, result}});
 }
 
 void SessionTest::roundTripFullAccumulatorRange() {
@@ -92,22 +144,54 @@ void SessionTest::roundTripFullAccumulatorRange() {
     }
 }
 
+void SessionTest::legacySessionMigratesWithoutInventingExpressions() {
+    const QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile file(sessionFile(directory.path()));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QByteArray legacy = R"({
+        "version": 1,
+        "calculator": {"state":"entry", "pending":"multiply", "value":"5", "display":"2."},
+        "recentResults": ["-4", "1.28584287000129e-05"]
+    })";
+    QCOMPARE(file.write(legacy), legacy.size());
+    file.close();
+
+    Session session(directory.path());
+    QVERIFY(session.load());
+    QCOMPARE(session.calculator().calculationDisplay(), "5*2.");
+    const HistoryEntry first{std::nullopt, QStringLiteral("-4")};
+    const HistoryEntry second{std::nullopt, QStringLiteral("1.28584287000129e-05")};
+    expectHistory(session, {first, second});
+    press(session, {K::Equals});
+    expectHistory(session, {first, second, paired("5*2.", "10")});
+
+    Session restored(directory.path());
+    QVERIFY(restored.load());
+    QCOMPARE(restored.calculator().display(), "10");
+    expectHistory(restored, {first, second, paired("5*2.", "10")});
+}
+
 void SessionTest::historyOnlyIncludesCompletedCalculations() {
     const QTemporaryDir directory;
     QVERIFY(directory.isValid());
     Session session(directory.path());
     press(session, {K::Equals, K::Digit2, K::Equals, K::Multiply, K::Equals, K::Equals});
-    QVERIFY(session.recentResults().isEmpty());
-    press(session, {K::Multiply, K::Digit3, K::Add, K::Digit0, K::Equals, K::Equals});
-    const QStringList expected{QStringLiteral("6"), QStringLiteral("6")};
-    QCOMPARE(session.recentResults(), expected);
+    QVERIFY(session.recentHistory().isEmpty());
+    press(session, {K::Multiply, K::Digit3, K::Add, K::Digit0});
+    QCOMPARE(session.calculator().calculationDisplay(), "2*3+0");
+    QVERIFY(session.recentHistory().isEmpty());
+    press(session, {K::Equals, K::Equals});
+    const auto completed = paired("2*3+0", "6");
+    expectHistory(session, {completed});
     press(session, {K::Divide, K::Digit0, K::Equals, K::Digit9});
-    QCOMPARE(session.recentResults(), expected);
+    expectHistory(session, {completed});
 
     Session restored(directory.path());
     QVERIFY(restored.load());
     QCOMPARE(restored.calculator().display(), "Error");
-    QCOMPARE(restored.recentResults(), expected);
+    expectHistory(restored, {completed});
+    QVERIFY(!restored.calculator().completion());
     press(restored, {K::Digit9});
     QCOMPARE(restored.calculator().display(), "Error");
 }
@@ -119,13 +203,15 @@ void SessionTest::historyPreservesResultFormatting() {
     press(session, {K::Digit1, K::Divide, K::Digit7, K::Digit7, K::Digit7, K::Digit7, K::Equals,
                     K::Divide, K::Digit1, K::Digit0, K::Equals,
                     K::Multiply, K::Digit0, K::Equals, K::Subtract, K::Digit1, K::Equals});
-    const QStringList expected{QStringLiteral("0.000128584287000129"),
-                               QStringLiteral("1.28584287000129e-05"),
-                               QStringLiteral("0"), QStringLiteral("-1")};
-    QCOMPARE(session.recentResults(), expected);
+    const std::initializer_list<HistoryEntry> expected{
+        paired("1/7777", "0.000128584287000129"),
+        paired("0.000128584287000129/10", "1.28584287000129e-05"),
+        paired("1.28584287000129e-05*0", "0"), paired("0-1", "-1"),
+    };
+    expectHistory(session, expected);
     Session restored(directory.path());
     QVERIFY(restored.load());
-    QCOMPARE(restored.recentResults(), expected);
+    expectHistory(restored, expected);
 }
 
 void SessionTest::historyIsBounded() {
@@ -136,12 +222,14 @@ void SessionTest::historyIsBounded() {
     for (int i = 0; i < Session::historyLimit + overflow; ++i) {
         press(session, {K::Add, K::Digit1, K::Equals});
     }
-    QCOMPARE(session.recentResults().size(), Session::historyLimit);
+    QCOMPARE(session.recentHistory().size(), Session::historyLimit);
     Session restored(directory.path());
     QVERIFY(restored.load());
-    QCOMPARE(restored.recentResults().size(), Session::historyLimit);
+    QCOMPARE(restored.recentHistory().size(), Session::historyLimit);
     for (int i = 0; i < Session::historyLimit; ++i) {
-        QCOMPARE(restored.recentResults().at(i), QString::number(i + overflow + 1));
+        const auto& entry = restored.recentHistory().at(i);
+        QCOMPARE(entry.expression, std::optional{QString::number(i + overflow) + QStringLiteral("+1")});
+        QCOMPARE(entry.result, QString::number(i + overflow + 1));
     }
 }
 
@@ -152,20 +240,20 @@ void SessionTest::clearSavesImmediately() {
     press(session, {K::Digit5, K::Add, K::Digit3, K::Equals, K::Divide, K::Digit2});
     Session restored(directory.path());
     QVERIFY(restored.load());
-    QCOMPARE(restored.recentResults(), QStringList{QStringLiteral("8")});
-    QCOMPARE(restored.calculator().display(), "2");
+    expectHistory(restored, {paired("5+3", "8")});
+    QCOMPARE(restored.calculator().calculationDisplay(), "8/2");
 
     // Load again while the session that handled Clear is still alive.
     press(session, {K::Clear});
     QVERIFY(restored.load());
-    QVERIFY(restored.recentResults().isEmpty());
+    QVERIFY(restored.recentHistory().isEmpty());
     const auto snapshot = restored.calculator().snapshot();
     QCOMPARE(snapshot.display, "0");
     QVERIFY(snapshot.value == 0 && snapshot.state == calc::Calculator::State::Value &&
-            snapshot.pending == calc::Calculator::Operation::None);
+            snapshot.pending == calc::Calculator::Operation::None && snapshot.prefix.empty());
     press(restored, {K::Digit4, K::Equals});
     QCOMPARE(restored.calculator().display(), "4");
-    QVERIFY(restored.recentResults().isEmpty());
+    QVERIFY(restored.recentHistory().isEmpty());
 }
 
 void SessionTest::missingSession() {
@@ -175,7 +263,7 @@ void SessionTest::missingSession() {
     Session session(stateDirectory);
     QVERIFY(!session.load());
     QCOMPARE(session.calculator().display(), "0");
-    QVERIFY(session.recentResults().isEmpty());
+    QVERIFY(session.recentHistory().isEmpty());
     QVERIFY(!QFile::exists(stateDirectory));
     press(session, {K::Digit4});
     QVERIFY(QFile::exists(sessionFile(stateDirectory)));
@@ -196,7 +284,7 @@ void SessionTest::invalidSession_data() {
     QTest::newRow("truncated") << QByteArray(R"({"version":1,)");
     QTest::newRow("wrong-root-type") << QByteArray("[]");
     QTest::newRow("missing-fields") << QByteArray(R"({"version":1})");
-    QTest::newRow("unsupported-version") << document("2", validState, "[]");
+    QTest::newRow("unsupported-version") << document("3", validState, "[]");
     QTest::newRow("non-integral-version") << document("1.5", validState, "[]");
     QTest::newRow("unknown-state")
         << document("1", changed(R"("state":"value")", R"("state":"unknown")"), "[]");
@@ -217,7 +305,20 @@ void SessionTest::invalidSession_data() {
         tooManyResults += "\"2\",";
     }
     QTest::newRow("history-too-long") << document("1", validState, tooManyResults + "\"2\"]");
-    QTest::newRow("file-too-big") << (document("1", validState, "[]") + QByteArray(16384, ' '));
+
+    const QByteArray v2State = R"({"state":"value","pending":"none","value":"2","display":"2","prefix":[]})";
+    const auto v2 = [](const QByteArray& state, const QByteArray& history) {
+        return "{\"version\":2,\"calculator\":" + state + ",\"recentHistory\":" + history + "}";
+    };
+    QTest::newRow("missing-prefix") << v2(validState, "[]");
+    QTest::newRow("missing-pending-operand") << v2(
+        R"({"state":"entry","pending":"add","value":"2","display":"3","prefix":[]})", "[]");
+    QTest::newRow("prefix-invalid-operation") << v2(
+        R"({"state":"entry","pending":"add","value":"2","display":"3",
+            "prefix":[{"text":"2","followedBy":"none"}]})", "[]");
+    QTest::newRow("pair-without-result") << v2(v2State, R"([{"expression":"1+1"}])");
+    QTest::newRow("pair-invalid-expression") << v2(v2State, R"([{"expression":"not input","result":"2"}])");
+    QTest::newRow("pair-nonstring-expression") << v2(v2State, R"([{"expression":null,"result":"2"}])");
 }
 
 void SessionTest::invalidSession() {
@@ -233,11 +334,11 @@ void SessionTest::invalidSession() {
 
     QVERIFY(!session.load());
     QCOMPARE(session.calculator().display(), "0");
-    QVERIFY(session.recentResults().isEmpty());
+    QVERIFY(session.recentHistory().isEmpty());
     press(session, {K::Digit3, K::Add, K::Digit4, K::Equals});
     QCOMPARE(session.calculator().display(), "7");
     QVERIFY(session.load());
-    QCOMPARE(session.recentResults(), QStringList{QStringLiteral("7")});
+    expectHistory(session, {paired("3+4", "7")});
 }
 
 void SessionTest::writeFailureDoesNotStopCalculation() {
@@ -253,20 +354,20 @@ void SessionTest::writeFailureDoesNotStopCalculation() {
         QVERIFY(!session.afterKey(key));
     }
     QCOMPARE(session.calculator().display(), "5");
-    QCOMPARE(session.recentResults(), QStringList{QStringLiteral("5")});
+    expectHistory(session, {paired("8-3", "5")});
     QVERIFY(QFileInfo(path).isDir());
 
     session.calculator().press(K::Clear);
     QVERIFY(!session.afterKey(K::Clear));
     QCOMPARE(session.calculator().display(), "0");
-    QVERIFY(session.recentResults().isEmpty());
+    QVERIFY(session.recentHistory().isEmpty());
 
     QVERIFY(QDir().rmdir(path));
     press(session, {K::Digit6});
     Session restored(directory.path());
     QVERIFY(restored.load());
     QCOMPARE(restored.calculator().display(), "6");
-    QVERIFY(restored.recentResults().isEmpty());
+    QVERIFY(restored.recentHistory().isEmpty());
 }
 
 void SessionTest::replacesSavedFile() {

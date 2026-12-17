@@ -18,6 +18,7 @@
 #include <QVBoxLayout>
 #include <QWindow>
 
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -168,6 +169,8 @@ CalculatorWindow::CalculatorWindow(calc::Calculator* calculator,
     display_->setObjectName(QStringLiteral("display"));
     display_->setAccessibleName(tr("Calculator display"));
     display_->setReadOnly(true);
+    // The calculator owns the text; don't trim it to QLineEdit's default limit.
+    display_->setMaxLength(std::numeric_limits<int>::max());
     display_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     display_->setFocusPolicy(Qt::StrongFocus);
     display_->setFixedHeight(64);
@@ -378,7 +381,8 @@ void CalculatorWindow::applyKey(Key key)
 
 void CalculatorWindow::updateDisplay()
 {
-    // QLineEdit keeps long expressions selectable and scrolls to the cursor
-    // at the end of newly set text, so the latest input stays in view.
+    // The read-only field scrolls to the caret. Return it to the end on
+    // calculator input, even if the user moved it to select or copy text.
     display_->setText(QString::fromStdString(calculator_->calculationDisplay()));
+    display_->end(false);
 }
