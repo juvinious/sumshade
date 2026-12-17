@@ -1,12 +1,15 @@
 #include "tray.hpp"
 #include "app/calculator_window.hpp"
 
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
+#include <QGuiApplication>
 #include <QLabel>
 #include <QPainter>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <utility>
 
 namespace {
@@ -15,6 +18,7 @@ namespace {
 // git@github.com:juvinious/sumshade.git. Keep the canonical HTTPS link in the
 // binary so About also works in source archives and downstream checkouts.
 constexpr auto repositoryUrl = "https://github.com/juvinious/sumshade";
+constexpr qsizetype historyMenuLimit = 5;
 
 QIcon calculatorIcon()
 {
@@ -40,7 +44,8 @@ QIcon calculatorIcon()
 
 namespace sumshade {
 
-Tray::Tray(CalculatorWindow& window, std::function<bool()> isAvailable)
+Tray::Tray(CalculatorWindow& window, std::function<bool()> isAvailable,
+           RecentResultsProvider recentResults)
     : window_(window),
       informationText_(new QLabel(&information_)),
       repositoryLink_(new QLabel(&information_)),
@@ -75,6 +80,27 @@ Tray::Tray(CalculatorWindow& window, std::function<bool()> isAvailable)
         showInformation(tr("Configuration"), tr("Sumshade does not have configurable settings yet."),
                         false);
     });
+    auto* history = menu_.addMenu(tr("History"));
+    const auto emptyText = tr("No recent results");
+    // Keep the submenu navigable before its first aboutToShow signal.
+    history->addAction(emptyText)->setEnabled(false);
+    connect(history, &QMenu::aboutToShow, history,
+            [history, emptyText, recentResults = std::move(recentResults)] {
+                const auto results = recentResults ? recentResults() : QStringList{};
+                history->clear();
+                if (results.isEmpty()) {
+                    history->addAction(emptyText)->setEnabled(false);
+                    return;
+                }
+
+                const auto count = std::min(results.size(), historyMenuLimit);
+                for (qsizetype i = 0; i < count; ++i) {
+                    const auto text = results.at(results.size() - 1 - i);
+                    history->addAction(text, history, [text] {
+                        QGuiApplication::clipboard()->setText(text, QClipboard::Clipboard);
+                    });
+                }
+            });
     menu_.addSeparator();
     menu_.addAction(tr("Quit"), this, &QCoreApplication::quit);
 

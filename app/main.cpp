@@ -18,6 +18,7 @@ int main(int argc, char* argv[])
         (void)session.afterKey(key); // A failed write does not undo the key press.
     });
     window.showAtStartup();
-    sumshade::Tray tray(window);
+    sumshade::Tray tray(window, QSystemTrayIcon::isSystemTrayAvailable,
+                        [&session] { return session.recentResults(); });
     return app.exec();
 }
