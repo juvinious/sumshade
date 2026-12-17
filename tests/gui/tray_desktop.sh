@@ -99,7 +99,7 @@ PY
 await 'stalonetray did not claim the X11 tray selection' tray_owner
 printf 'stalonetray owns the tray selection on private Xvfb (%s).\n' "$DISPLAY"
 
-# Read the native popup labels and row bounds via Qt's production accessibility
+# Read submenu labels, row bounds, and check state via Qt's accessibility
 # bridge; all interaction still uses XTEST. This bus has no service activation.
 # Leave the regular session bus disabled so Qt uses the XEmbed tray.
 cat > a11y.conf <<'XML'
@@ -126,7 +126,7 @@ registry_ready() {
         string:org.a11y.atspi.Registry | grep -q 'boolean true'
 }
 await 'AT-SPI registry did not connect to the private bus' registry_ready
-python3 - > history-observer.log 2>&1 <<'PY' &
+python3 - > menu-observer.log 2>&1 <<'PY' &
 from pathlib import Path
 
 import gi
@@ -135,35 +135,43 @@ gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi
 
 
-def record_history(event):
+def record_submenu(event):
     popup = event.source
     if not event.detail1 or popup.get_role() != Atspi.Role.POPUP_MENU:
         return
     parent = popup.get_parent()
-    if not parent or parent.get_name() != 'History':
+    name = parent.get_name() if parent else None
+    if name not in ('History', 'Configuration'):
         return
 
     # The top-level popup isn't part of the calculator's accessible widget
-    # tree. Read the submenu as it is shown, after aboutToShow rebuilt it.
+    # tree. Read each submenu as it is shown, with fresh rows and check state.
     popup.get_application().set_cache_mask(Atspi.Cache.NONE)
     rows = []
     for index in range(popup.get_child_count()):
         row = popup.get_child_at_index(index)
         rect = row.get_extents(Atspi.CoordType.SCREEN)
-        rows.append(f'{rect.x + rect.width // 2}\t{rect.y + rect.height // 2}\t{row.get_name()}\n')
-    temporary = Path('history.rows.tmp')
+        fields = [str(rect.x + rect.width // 2), str(rect.y + rect.height // 2), row.get_name()]
+        if name == 'Configuration':
+            if rect.width <= 0 or rect.height <= 0:
+                raise RuntimeError(f'{row.get_name()!r} has no clickable bounds')
+            states = row.get_state_set()
+            fields.append('checked' if states.contains(Atspi.StateType.CHECKED) else 'unchecked')
+        rows.append('\t'.join(fields) + '\n')
+    target = Path(f'{name.lower()}.rows')
+    temporary = target.with_suffix('.rows.tmp')
     temporary.write_text(''.join(rows), encoding='utf-8')
-    temporary.replace('history.rows')
+    temporary.replace(target)
 
 
-listener = Atspi.EventListener.new(record_history)
+listener = Atspi.EventListener.new(record_submenu)
 if not listener.register('object:state-changed:showing'):
     raise SystemExit('could not subscribe to popup events')
 Path('observer.ready').touch()
 Atspi.event_main()
 PY
 children+=("$!")
-await 'History label observer did not start' test -f observer.ready
+await 'submenu observer did not start' test -f observer.ready
 
 # With no WM, calculator and dialog windows are direct children of the root;
 # the reparented icon is not, even if Qt gives it the same title or PID.
@@ -395,66 +403,27 @@ dialog_hidden() {
     ! xdotool search --maxdepth 1 --onlyvisible --all --pid "$app_pid" --name "$1" >/dev/null 2>&1
 }
 open_configuration() {
+    local expected=$1 label actual
+    rm -f configuration.rows
     open_menu
-    xdotool key Down Down Return
-    await 'Configuration dialog did not appear' visible --all --pid "$app_pid" --name '[Cc]onfiguration'
-    dialog=$found
+    # Configuration is a submenu with a checkable QAction, not a dialog.
+    xdotool key Down Down Right
+    await 'Configuration did not open a submenu' popup_visible "$menu"
+    await 'Configuration checkbox was not observed' test -s configuration.rows
+    IFS=$'\t' read -r checkbox_x checkbox_y label actual < configuration.rows
+    [[ $label == 'Also clear saved history with AC / Delete' ]] || fail "unexpected Configuration item: $label"
+    [[ $actual == "$expected" ]] || fail "Configuration checkbox is $actual, expected $expected"
 }
-read_reset_checkbox() {
-    local expected=$1 coordinates
-    # Find the visible control by its accessible role and user-facing label.
-    # AT-SPI only observes the UI; the click below still goes through XTEST.
-    coordinates=$(timeout 1s python3 - "$expected" 2> checkbox.log <<'PY'
-import sys
-
-import gi
-
-gi.require_version('Atspi', '2.0')
-from gi.repository import Atspi
-
-
-def descendants(node):
-    for index in range(node.get_child_count()):
-        child = node.get_child_at_index(index)
-        if child:
-            yield child
-            yield from descendants(child)
-
-
-expected, = sys.argv[1:]
-label = 'Also clear saved history with AC / Delete'
-root = Atspi.get_desktop(0)
-for index in range(root.get_child_count()):
-    app = root.get_child_at_index(index)
-    if not app:
-        continue
-    app.set_cache_mask(Atspi.Cache.NONE)
-    for widget in descendants(app):
-        if widget.get_role() != Atspi.Role.CHECK_BOX or widget.get_name() != label:
-            continue
-        states = widget.get_state_set()
-        actual = 'checked' if states.contains(Atspi.StateType.CHECKED) else 'unchecked'
-        if not states.contains(Atspi.StateType.SHOWING):
-            continue
-        if actual != expected:
-            sys.exit(f'{label!r} is {actual}, expected {expected}')
-        rect = widget.get_extents(Atspi.CoordType.SCREEN)
-        if rect.width <= 0 or rect.height <= 0:
-            sys.exit(f'{label!r} has no clickable bounds')
-        print(rect.x + 8, rect.y + rect.height // 2)  # Click the indicator, not blank space.
-        sys.exit(0)
-sys.exit(f'no visible checkbox labeled {label!r}')
-PY
-    ) || return 1
-    read -r checkbox_x checkbox_y <<< "$coordinates"
-}
-expect_reset_checkbox() {
-    await "expected the history-reset checkbox to be $1" read_reset_checkbox "$1"
+check_reset_checkbox() {
+    open_configuration "$1"
+    xdotool mousemove 100 700 click 1
+    await 'Configuration did not dismiss after inspecting the checkbox' menus_closed
 }
 toggle_reset_checkbox() {
-    expect_reset_checkbox "$1"
+    open_configuration "$1"
     xdotool mousemove "$checkbox_x" "$checkbox_y" click 1
-    expect_reset_checkbox "$2"
+    await 'selecting the Configuration checkbox did not close the menus' menus_closed
+    check_reset_checkbox "$2"  # Observe the new state in a fresh popup.
 }
 
 open_menu
@@ -462,15 +431,13 @@ xdotool key Down Return
 await 'About dialog did not appear' visible --all --pid "$app_pid" --name '[Aa]bout'
 dialog=$found
 close_dialog '[Aa]bout'
-open_configuration
-expect_reset_checkbox unchecked
-close_dialog '[Cc]onfiguration'
-await 'calculator was not visible after the menu dialogs' calculator_visible
+check_reset_checkbox unchecked
+await 'calculator was not visible after checking the tray menus' calculator_visible
 calculator=$found
 focus_display
 await 'opening Configuration changed the result' copy_is 15.5
 
-printf 'X11 tray: About and Configuration dialogs, legacy default off, and unchanged calculation passed.\n'
+printf 'X11 tray: About dialog, Configuration submenu, legacy default off, and unchanged calculation passed.\n'
 
 quit_from_tray() {
     focus_display
@@ -584,9 +551,7 @@ check_character_deletion() {
 export XDG_STATE_HOME="$scratch/reset-state" XDG_CONFIG_HOME="$scratch/reset-config"
 mkdir -m 700 "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"
 start_app reset-default.log
-open_configuration
-expect_reset_checkbox unchecked
-close_dialog '[Cc]onfiguration'
+check_reset_checkbox unchecked
 focus_display
 xdotool key 7 plus 5 Return
 await 'calculator did not complete 7+5 in the fresh session' copy_is 12
@@ -617,9 +582,7 @@ focus_display
 await 'default Delete did not persist the cleared calculation' copy_is 0
 printf 'X11 tray: default AC and Delete retained completed entries immediately and after restart.\n'
 
-open_configuration
 toggle_reset_checkbox unchecked checked
-close_dialog '[Cc]onfiguration'
 check_history_labels "${reset_history[@]}" # Enabling is not itself a reset.
 check_character_deletion "${reset_history[@]}"
 click_top_key 0 # AC
@@ -632,9 +595,7 @@ start_app reset-enabled-restarted.log
 check_empty_history 'restart after opt-in AC'
 focus_display
 await 'opt-in AC did not persist the cleared calculation' copy_is 0
-open_configuration
-expect_reset_checkbox checked
-close_dialog '[Cc]onfiguration'
+check_reset_checkbox checked
 focus_display
 xdotool key 3 asterisk 4 Return
 await 'calculator did not complete a new equation after restart' copy_is 12
@@ -651,16 +612,12 @@ focus_display
 await 'opt-in Delete did not persist the cleared calculation' copy_is 0
 xdotool key 5 plus 4 Return
 await 'calculator did not complete a new equation before disabling the option' copy_is 9
-open_configuration
 toggle_reset_checkbox checked unchecked
-close_dialog '[Cc]onfiguration'
 check_history_labels '5+4 = 9' # Disabling must not discard the new pair either.
 quit_from_tray
 
 start_app reset-disabled-restarted.log
-open_configuration
-expect_reset_checkbox unchecked
-close_dialog '[Cc]onfiguration'
+check_reset_checkbox unchecked
 focus_display
 await 'relaunch after disabling the option did not restore the result' copy_is 9
 xdotool key Delete
