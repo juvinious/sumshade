@@ -469,16 +469,28 @@ void CalculatorWindowTest::simulatedTrayMenuDialogs()
     auto* icon = tray.findChild<QSystemTrayIcon*>();
     auto* display = window.findChild<QLineEdit*>(QStringLiteral("display"));
     QVERIFY(icon && icon->contextMenu() && display);
-    QList<QAction*> actions;
-    QStringList names;
-    for (auto* action : icon->contextMenu()->actions()) {
-        if (!action->isSeparator()) {
-            actions.append(action);
-            names.append(action->text());
-        }
-    }
-    QCOMPARE(names, (QStringList{QStringLiteral("About"), QStringLiteral("Configuration"),
-                                 QStringLiteral("Quit")}));
+    auto* menu = icon->contextMenu();
+    const auto actions = menu->actions();
+    QCOMPARE(actions.size(), 5);
+    QCOMPARE(actions[0]->text(), QStringLiteral("About"));
+    QCOMPARE(actions[1]->text(), QStringLiteral("Configuration"));
+    QCOMPARE(actions[2]->text(), QStringLiteral("History"));
+    QVERIFY(actions[3]->isSeparator());
+    QCOMPARE(actions[4]->text(), QStringLiteral("Quit"));
+
+    // Check the visible empty state's exact label and disabled flag here.
+    // The private X11 tray regression checks actual desktop clipboard behavior.
+    auto* history = actions[2]->menu();
+    QVERIFY(history);
+    menu->popup(QPoint(0, 0));
+    QVERIFY(actions[2]->isVisible() && actions[2]->isEnabled());
+    history->popup(QPoint(0, 0));
+    const auto recent = history->actions();
+    QCOMPARE(recent.size(), 1);
+    QCOMPARE(recent[0]->text(), QStringLiteral("No recent results"));
+    QVERIFY(recent[0]->isVisible() && !recent[0]->isEnabled());
+    history->hide();
+    menu->hide();
     QTest::keyClicks(display, QStringLiteral("2+"));
     QFile stateFile(QDir(statePath).filePath(QStringLiteral("session.json")));
     QVERIFY(stateFile.open(QIODevice::ReadOnly));
