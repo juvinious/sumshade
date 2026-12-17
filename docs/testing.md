@@ -10,6 +10,8 @@ From the source directory:
 
 This creates a fresh out-of-source build and runs `core.calculator`, `session.storage`, and `gui.calculator_window`. It needs Bash, the [build prerequisites](../README.md#build-and-launch), Qt Test, and Qt's `offscreen` plugin. Neither Qt Test nor `offscreen` is needed for a production-only build.
 
+The offscreen GUI tests simulate tray availability and activation. They exercise Escape and a simulated backdrop click with and without a tray, reopening the same calculator with its pending expression intact, and Quit while hidden. They trigger the menu actions directly, check that Configuration leaves saved state untouched, and check the About build text and link. A test-only URL handler captures the link destination when clicked; this does not launch a browser. These tests do not verify icon registration, desktop click delivery, or desktop focus and stacking.
+
 ## X11 smoke and session restart
 
 ```sh
@@ -22,6 +24,10 @@ This adds a separate **production-only** `sumshade` build and drives it on priva
 - The restart test uses isolated state directories across launches. It checks restoration and completion of unfinished arithmetic, retained results, reset via AC and Delete across launches, and usable calculation when state is missing, malformed, or cannot be written. It also checks that Sumshade restores a [synthetic QuickCalc v1 session](../tests/gui/fixtures/quickcalc-session-v1.json), retains its results when evaluating, and clears them on reset. Each Clear test starts from a fresh fixture copy; no real user state is used. Python checks the history on disk because the GUI does not expose it.
 
 This mode also requires `Xvfb`, `xvfb-run`, `xauth`, `xdotool`, `xclip`, `timeout`, `python3`, and Qt's `xcb` plugin. Missing prerequisites fail the check rather than silently skipping it.
+
+## Nested XFCE StatusNotifier coverage
+
+The [recorded nested XFCE runs](desktop-test-results.md#tray-verification) used an XFCE panel's StatusNotifier tray on private Xvfb/XFWM sessions. They were separate production-binary checks with a real panel, not part of the offscreen tests, the XEmbed check below, or the panel-free nested desktop checks.
 
 ## Opt-in real X11 tray check
 
@@ -44,9 +50,9 @@ Prerequisites: Bash, the [production build tools](../README.md#build-and-launch)
 )
 ```
 
-The check looks for the embedded icon and uses X11 mouse clicks, not synthetic Qt tray signals. It checks visible startup, single-click raise over another window and single-click reopen after Escape, continuing a pending calculation in the same process, right-click and selection of each menu action, opening and dismissing the About and Configuration dialogs, unchanged calculation and saved state after Configuration, and clean exit via Quit. The dialog checks do not read the build text or activate the About link; no browser is opened. Use the checklist below to verify that text and link.
+The check looks for the docked XEmbed icon and uses X11 mouse clicks, not synthetic Qt tray signals. A passing run requires visible startup, single-click raise over another window and single-click reopen after Escape, continuing a pending calculation in the same process, right-click and selection of each menu action, opening and dismissing the About and Configuration dialogs, unchanged calculation and saved state after Configuration, and clean exit via Quit. The dialog checks do not read the build text or activate the About link; no browser is opened. Use the checklist below to verify that text and link. The [saved baseline run](desktop-test-results.md#tray-verification) failed at docking on a build without the tray implementation and did not reach those interactions.
 
-There is no window manager or compositor in this tray fixture. It does not check backdrop dismissal with a tray, native Wayland or XWayland trays, or physical desktops. The bare-Xvfb smoke and restart checks run **without** a tray host. Offscreen and synthetic tray fixtures exercise code paths, not desktop delivery of icon input. The nested compositor checks below do not start a panel or verify tray interactions.
+There is no window manager or compositor in this tray fixture, so it does not verify desktop focus policy or backdrop dismissal with a tray. It does not cover other tray hosts, native Wayland or XWayland trays, or physical desktops. The bare-Xvfb smoke and restart checks run **without** a tray host.
 
 ## Opt-in nested desktop checks
 
@@ -102,7 +108,7 @@ XDG_STATE_HOME="$state" QT_QPA_PLATFORM=xcb ./build/sumshade
 For a native Wayland session use `QT_QPA_PLATFORM=wayland` instead. Reuse that same absolute state path for restart checks; after the last Sumshade instance exits, remove the temporary directory with `rm -rf -- "$state"`. Record the tray host or absence of one, compositor/window manager, Qt backend, display layout/scales, and which steps actually passed:
 
 1. **Tray activation:** Confirm that the calculator opens visibly on launch and an icon appears in the notification area (check overflow if applicable). With a host that supports single-click activation, click once while the calculator is open: it should raise the same window without creating another. Enter `7 + 8.`, press Escape, and wait for the calculator to disappear while the icon remains. Single-click to reopen `7+8.`, then enter `5 =` to get `15.5`. If the host does not send single-click activation, record that limitation, not a pass.
-2. **Tray menu:** Right-click and confirm the three entries: About, Configuration, and Quit. Open About and verify the name, the actual build identifier (unversioned builds should identify themselves as development builds), and a link to the verified project repository. For link activation, use a browser only inside the disposable session and compare its destination with the verified repository URL. Open and close Configuration, confirm it is a placeholder and that the calculation is unchanged. Dismiss the calculator, choose Quit from the tray, and confirm the icon disappears and the launch command returns successfully.
+2. **Tray menu:** Right-click and confirm the three entries: About, Configuration, and Quit. Open About and verify `Sumshade` and either `Development build` or `Version vX.Y.Z` with the tag supplied at configure time. Activate the link using a browser only inside the disposable session and confirm it opens <https://github.com/juvinious/sumshade>. Open and close Configuration, confirm it is a placeholder and that the calculation is unchanged. Dismiss the calculator, choose Quit from the tray, and confirm the icon disappears and the launch command returns successfully.
 3. **Composited X11:** Start with the pointer away from the center and an ordinary window underneath. Confirm that the frameless calculator opens centered and above ordinary windows, with a visibly translucent backdrop on the chosen display. Check that the keypad is legible and that clicking inside it performs arithmetic without dismissal. Try Escape and a backdrop click separately; each should remove both calculator and dimming. Place a harmless clickable control underneath the backdrop and verify it does not receive the dismissing click. With a tray, reopen via the icon and confirm the current calculation is unchanged.
 4. **Multiple displays:** Relaunch with the pointer on each display, including a non-primary one, with mixed scales or offsets if available. Confirm that only the chosen display is dimmed and that the card is centered on it. Note any panel, focus, or window-manager effects.
 5. **Fallback and no tray:** Test X11 without compositing and a native Wayland launch. Expect a compact frameless window, no dimming or outside-click dismissal, working input, and no in-app close button. In a disposable session with no tray host, confirm the app still starts visibly and Escape exits the process. Note Wayland placement and, if configured, verify a compositor rule separately. Record XWayland separately from native Wayland.
