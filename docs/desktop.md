@@ -1,10 +1,35 @@
 # Desktop setup and limits
 
-## Launch from a desktop shortcut
+## Launch from a keyboard shortcut
 
-Sumshade does not register a global hotkey or provide a `.desktop` file. To launch it from a shortcut, create a custom keyboard shortcut in your desktop settings that runs the absolute path to `build/sumshade`. Quote the path if it contains spaces.
+Sumshade does not register a global hotkey, change window-manager settings, or set up autostart. Instead, create a custom shortcut in your desktop or window-manager settings that runs the **full path** of the executable:
 
-If you create a desktop launcher, name the file `sumshade.desktop`, set `Name=Sumshade`, and point `Exec=` at the absolute path to the executable. If you use `StartupWMClass=` for X11 window grouping, set it to `sumshade`.
+- Installed from the [prebuilt release](../README.md#install-the-prebuilt-linux-release): `/home/you/.local/bin/sumshade`. Use your real home directory; shortcut daemons may not expand `~` or include `~/.local/bin` in `PATH`.
+- Built from source: the absolute path to `build/sumshade`, quoted if it contains spaces.
+
+Examples (menu names vary by version):
+
+| Desktop or window manager | Where to add the command |
+| --- | --- |
+| GNOME on X11 or Wayland | Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts; Command `/home/you/.local/bin/sumshade` |
+| KDE Plasma on X11 or Wayland | System Settings → Shortcuts → Add New → Command or Script |
+| Xfce (X11) | Settings → Keyboard → Application Shortcuts |
+| i3 (X11) or Sway (Wayland) | `bindsym $mod+c exec /home/you/.local/bin/sumshade` in the config file |
+| Hyprland (Wayland) | `bind = SUPER, C, exec, /home/you/.local/bin/sumshade` |
+
+On Wayland, applications cannot grab global keys; only the compositor can bind them, as shown above. The installer's app-menu entry (`sumshade.desktop`) runs the same full path. If you write your own launcher for a source build instead, name it `sumshade.desktop`, set `Name=Sumshade`, point `Exec=` at the absolute path, and set `StartupWMClass=sumshade`.
+
+### Pressing the shortcut again
+
+Each launch first looks for a running Sumshade. If one answers, the new process asks it to show its calculator (if it is hidden in the tray) and raise it, then exits with status 0. No second calculator process or tray icon is created, and the current calculation is unchanged.
+
+**Show and raise are not focus.** Sumshade maps the window and requests raise and activation. The window manager or compositor decides whether the calculator comes to the front and gets keyboard focus. Focus-stealing prevention on X11, and activation rules on Wayland compositors such as GNOME and KDE Plasma, may leave it unfocused, show an "is ready" notification, or highlight it in the task list. In that case, click the calculator or switch to it with the desktop's own window switching. Sumshade does not try to bypass these policies.
+
+**Scope.** Only launches for the same user, with the same `XDG_RUNTIME_DIR` and the same display, find each other. The display is `WAYLAND_DISPLAY` when set, otherwise `DISPLAY` without its screen number (`:0` and `:0.0` match). Another user, a different runtime directory (for example, a shell that has no `XDG_RUNTIME_DIR`), or another display (a nested or test X server) gets its own instance. The private endpoint is a user-only socket in `XDG_RUNTIME_DIR`, or in a per-user `sumshade-UID` directory under the temporary directory when the runtime path is unusable or too long. If no private directory works, Sumshade prints a warning and starts without the duplicate check.
+
+**Unresponsive instance.** If a Sumshade process for the same scope is alive but does not answer (for example, stopped or hung), a new launch waits about 5 seconds and then prints `sumshade: a running Sumshade did not answer at PATH`. It exits with status 1 without opening a second calculator. End the stuck process (for example, `pkill -x sumshade`), then launch again. A crashed instance does not block launches; its stale lock is taken over.
+
+Hiding into the tray needs a usable system tray (see below). Without one, Escape exits, and the next launch starts a new calculator with the saved session restored.
 
 ## Match Sumshade in window rules
 

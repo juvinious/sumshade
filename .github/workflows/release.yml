@@ -6,6 +6,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   checks:
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted }}
@@ -42,28 +46,178 @@ jobs:
           path: ${{ runner.temp }}/release-notes.md
           if-no-files-found: error
 
-  draft:
+  # Build the prebuilt Linux archive for the validated tag with the package
+  # script. Keep these two jobs in step with linux-archive* in ci.yml.
+  package:
     needs: checks
+    if: ${{ needs.checks.result == 'success' && needs.checks.outputs.tag != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      name: ${{ steps.package.outputs.name }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            qt6-base-dev libqt6widgets6t64 qt6-qpa-plugins libxcb1-dev \
+            desktop-file-utils python3
+      - name: Build the archive with the package script
+        id: package
+        env:
+          RELEASE_TAG: ${{ needs.checks.outputs.tag }}
+        run: |
+          archive=$(./scripts/package-linux.sh --version "$RELEASE_TAG" --build \
+            --output-dir "$RUNNER_TEMP/dist" | tail -n 1)
+          name="sumshade-$RELEASE_TAG-linux-x86_64.tar.gz"
+          [[ "$archive" == "$RUNNER_TEMP/dist/$name" ]] || { echo "unexpected archive path: $archive" >&2; exit 1; }
+          printf 'name=%s\n' "$name" >> "$GITHUB_OUTPUT"
+      - name: Verify the archive digest
+        env:
+          ARCHIVE: ${{ steps.package.outputs.name }}
+        run: |
+          cd -- "$RUNNER_TEMP/dist"
+          [[ "$(ls -A)" == "$ARCHIVE"$'\n'"$ARCHIVE.sha256" ]] || { ls -la; exit 1; }
+          [[ "$(awk '{print $2}' "$ARCHIVE.sha256")" == "$ARCHIVE" ]]
+          sha256sum --check --strict -- "$ARCHIVE.sha256"
+      - name: Exercise the installer lifecycle on the archive
+        env:
+          ARCHIVE: ${{ steps.package.outputs.name }}
+        run: ./scripts/check-install.sh --archive "$RUNNER_TEMP/dist/$ARCHIVE"
+      - name: Save the archive for the runtime check and the draft
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-archive-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+
+  # The same artifact on a clean Ubuntu 24.04 userland: documented runtime
+  # packages first, desktop test tools added separately afterwards.
+  runtime:
+    needs: package
+    if: ${{ needs.package.result == 'success' && needs.package.outputs.artifact != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    container:
+      image: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+    env:
+      ARCHIVE: ${{ needs.package.outputs.name }}
+      DEBIAN_FRONTEND: noninteractive
+      # Keep identical to packaging/INSTALL.txt and README.md.
+      RUNTIME_PACKAGES: libqt6widgets6t64 libqt6network6t64 qt6-qpa-plugins libxcb1
+      # Test-only tools for scripts/check-install.sh and
+      # scripts/check-installed-desktop.sh; never part of the runtime list.
+      DESKTOP_TEST_TOOLS: >-
+        python3 xvfb xauth xdotool x11-utils xclip stalonetray
+        dbus-daemon dbus-bin at-spi2-core python3-gi gir1.2-atspi-2.0 procps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the checked archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: ${{ runner.temp }}/dist
+      - name: Verify the archive digest
+        run: |
+          cd -- "$RUNNER_TEMP/dist"
+          sha256sum --check --strict -- "$ARCHIVE.sha256"
+      - name: Install only the documented runtime packages
+        run: |
+          apt-get update
+          # shellcheck disable=SC2086 # Word splitting of the package list is intended.
+          apt-get install -y --no-install-recommends $RUNTIME_PACKAGES
+      - name: Check runtime libraries and Qt platform plugins
+        run: |
+          if dpkg-query -W -f '${Package}\n' | grep -E -- '-dev$|^build-essential$|^cmake$|^g\+\+'; then
+            echo 'Development packages are installed; the runtime check would not be clean.' >&2
+            exit 1
+          fi
+          x=$(mktemp -d)
+          tar -xzf "$RUNNER_TEMP/dist/$ARCHIVE" -C "$x"
+          plugins=/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms
+          for file in "$x/${ARCHIVE%.tar.gz}/bin/sumshade" "$plugins/libqxcb.so" "$plugins/libqoffscreen.so"; do
+            [[ -f "$file" ]] || { echo "missing $file" >&2; exit 1; }
+            if ldd "$file" | grep 'not found'; then
+              echo "unresolved libraries for $file" >&2
+              exit 1
+            fi
+          done
+          ldd "$x/${ARCHIVE%.tar.gz}/bin/sumshade" | grep -q 'libQt6Network\.so\.6 => /'
+          rm -rf -- "$x"
+      - name: Install desktop test tools (not runtime requirements)
+        run: |
+          # shellcheck disable=SC2086 # Word splitting of the package list is intended.
+          apt-get install -y --no-install-recommends $DESKTOP_TEST_TOOLS
+      - name: Prepare an unprivileged test user
+        run: |
+          useradd --create-home tester
+          cp -a -- "$GITHUB_WORKSPACE" /home/tester/src
+          cp -a -- "$RUNNER_TEMP/dist" /home/tester/dist
+          chown -R tester: /home/tester/src /home/tester/dist
+      - name: Exercise the installer lifecycle as a regular user
+        working-directory: /home/tester/src
+        run: |
+          runuser -u tester -- env HOME=/home/tester TMPDIR=/tmp \
+            ./scripts/check-install.sh --archive "/home/tester/dist/$ARCHIVE"
+      - name: Check the installed app on a private desktop as a regular user
+        working-directory: /home/tester/src
+        run: |
+          runuser -u tester -- env HOME=/home/tester TMPDIR=/tmp \
+            ./scripts/check-installed-desktop.sh --archive "/home/tester/dist/$ARCHIVE"
+
+  draft:
+    needs: [checks, package, runtime]
     if: >-
       ${{ github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
           needs.checks.result == 'success' && needs.checks.outputs.tag != '' &&
-          needs.checks.outputs.notes-artifact != '' }}
+          needs.checks.outputs.notes-artifact != '' &&
+          needs.package.result == 'success' && needs.package.outputs.artifact != '' &&
+          needs.package.outputs.name != '' && needs.runtime.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
     steps:
-      # No checkout or project scripts in this job; the artifact contains only Markdown.
+      # No checkout or project scripts in this job; the artifacts contain only
+      # Markdown notes and the checked archive with its digest.
       - name: Download checked notes
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.checks.outputs.notes-artifact }}
           path: ${{ runner.temp }}/release-notes
+      - name: Download the checked archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: ${{ runner.temp }}/dist
+      - name: Verify the archive matches the tag and its digest
+        env:
+          RELEASE_TAG: ${{ needs.checks.outputs.tag }}
+          ARCHIVE: ${{ needs.package.outputs.name }}
+        run: |
+          [[ "$ARCHIVE" == "sumshade-$RELEASE_TAG-linux-x86_64.tar.gz" ]]
+          cd -- "$RUNNER_TEMP/dist"
+          [[ "$(ls -A)" == "$ARCHIVE"$'\n'"$ARCHIVE.sha256" ]] || { ls -la; exit 1; }
+          sha256sum --check --strict -- "$ARCHIVE.sha256"
       - name: Create an unpublished draft for the existing tag
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.checks.outputs.tag }}
+          ARCHIVE: ${{ needs.package.outputs.name }}
         run: |
           gh release create --draft --verify-tag --title "$RELEASE_TAG" \
-            --notes-file "$RUNNER_TEMP/release-notes/release-notes.md" -- "$RELEASE_TAG"
+            --notes-file "$RUNNER_TEMP/release-notes/release-notes.md" -- "$RELEASE_TAG" \
+            "$RUNNER_TEMP/dist/$ARCHIVE" "$RUNNER_TEMP/dist/$ARCHIVE.sha256"

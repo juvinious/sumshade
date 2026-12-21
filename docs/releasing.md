@@ -1,16 +1,22 @@
 # Releasing Sumshade
 
 1. In [`CHANGELOG.md`](../CHANGELOG.md#unreleased), move the bullets for this release out of `## Unreleased` into a new section directly below it. Use the exact heading `## vX.Y.Z`, substituting the version numbers. Keep `## Unreleased` for future changes. Notes come from the nonempty section matching the tag, ending at the next level-two heading or the end of the file. Do not add a date or other text to the version heading.
-2. From the repository root, run both checks before cutting the tag:
+2. From the repository root, run these checks before cutting the tag:
 
    ```sh
    ./scripts/check.sh --x11
    ./scripts/check-release.sh
+   ./scripts/check-install.sh --build v0.0.0
    ```
 
-   See [testing](testing.md#x11-smoke-and-session-restart) for the X11 prerequisites and [Local release check](#local-release-check) for the release check prerequisites. Fix any failures before proceeding.
+   See [testing](testing.md#x11-smoke-and-session-restart) for the X11 prerequisites, [Local release check](#local-release-check) for the release check prerequisites, and [Linux archive checks](testing.md#linux-archive-checks) for the archive. `v0.0.0` is a **test version** used only for the archive name and About text; it is not a tag and creates nothing remotely. Also confirm that the latest **Linux CI** run on the commit you will tag passed `linux-archive` and `linux-archive-runtime`. Together these build the same archive on Ubuntu 24.04 and check it on a clean runtime there, which a local check on another system does not prove. Fix any failures before proceeding.
 3. Cut the matching `vX.Y.Z` tag on the checked commit containing the changelog section. Use stable numeric tags only: a lowercase `v` followed by three dot-separated integers, with no prerelease or build suffix. A push of that tag triggers the release workflow; a missing or empty matching section fails rather than producing a draft with no notes.
-4. After the workflow passes its build and checks and creates the draft, review it in GitHub Releases. Confirm the tag points to the intended commit and the notes contain only that version's selected bullets. GitHub supplies its standard source archives (ZIP and tar.gz) from the tag; the workflow attaches no binary assets. The workflow does not publish the draft. Review it before any separate, manual publication.
+4. The workflow then runs these jobs in order. Any failure stops it before a draft exists:
+   - `checks`: validates the tag, extracts the notes, and runs `./scripts/check.sh --x11`.
+   - `package`: on Ubuntu 24.04 x86-64, builds `sumshade-vX.Y.Z-linux-x86_64.tar.gz` and its `.sha256` with `./scripts/package-linux.sh --version vX.Y.Z --build`, verifies the digest, and runs `./scripts/check-install.sh --archive` on it.
+   - `runtime`: in a clean `ubuntu:24.04` container, verifies the digest of that same artifact. It installs only the documented runtime packages and fails on any development package or unresolved library of `sumshade` or the `xcb` and `offscreen` platform plugins. Then it installs the desktop test tools separately and, as a regular user, runs `./scripts/check-install.sh --archive` and `./scripts/check-installed-desktop.sh --archive`.
+   - `draft`: re-verifies the digest and that the archive name matches the tag. It then creates the unpublished draft and attaches exactly the tarball and its `.sha256`.
+5. Review the draft in GitHub Releases. Confirm the tag points to the intended commit and the notes contain only that version's selected bullets. Confirm both assets are attached, named for this tag, and that the `.sha256` matches the downloaded tarball (`sha256sum --check`). Optionally, install it on an Ubuntu 24.04 desktop following the [README](../README.md#install-the-prebuilt-linux-release). GitHub also supplies its standard source archives (ZIP and tar.gz) from the tag. The workflow never publishes the draft. Publishing is a separate, manual human action after review. If `gh` created the draft but an asset upload failed, delete that draft before re-running the workflow.
 
 ## Local release check
 
