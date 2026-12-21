@@ -31,9 +31,18 @@ The archive's single top-level directory contains `bin/sumshade`, `share/applica
 
 Afterward, start Sumshade from the app menu or run `~/.local/bin/sumshade` from any directory; neither the extracted archive nor a source checkout is needed. Running `./install.sh` again, or the `install.sh` from a newer archive, reinstalls or upgrades. It refuses to overwrite files it did not install, and changes nothing in that case. Quit Sumshade from the tray before upgrading.
 
-To uninstall, run `~/.local/share/sumshade-installer/uninstall.sh` (or `./uninstall.sh` from the archive), using the same `HOME` and `XDG_DATA_HOME` as for the install. It removes only installer-owned files that are unchanged since installation. Your saved session and history in `~/.local/state/sumshade` are kept through reinstall and uninstall.
+To uninstall, run the installed uninstaller (or `./uninstall.sh` from the archive) with the same `HOME` and `XDG_DATA_HOME` as for the install:
+
+```sh
+~/.local/share/sumshade-installer/uninstall.sh          # default data directory
+"$XDG_DATA_HOME/sumshade-installer/uninstall.sh"         # if you installed with an absolute XDG_DATA_HOME
+```
+
+It removes only installer-owned files that are unchanged since installation, and refuses (removing nothing) if `XDG_DATA_HOME` differs from the install. It does not stop a running Sumshade. Your saved session and history in `$XDG_STATE_HOME/sumshade` (default `~/.local/state/sumshade`) are kept through reinstall and uninstall.
 
 To open Sumshade with a key, bind the full path (for example `/home/you/.local/bin/sumshade`) as a custom shortcut in your desktop or window-manager settings. Sumshade does not register global shortcuts. Pressing the shortcut again shows and raises the running calculator instead of starting a second one, but the compositor decides about keyboard focus. See [desktop setup](docs/desktop.md#launch-from-a-keyboard-shortcut) for X11 and Wayland examples, how the running instance is found, and what happens when it does not answer.
+
+To build the archive yourself and verify it without a tag, use `./scripts/package-linux.sh --version v0.0.0 --build --output-dir DIR`, then `./scripts/check-install.sh --archive PATH` and `./scripts/check-installed-desktop.sh --archive PATH`. `v0.0.0` is a test version. See [Linux archive checks](docs/testing.md#linux-archive-checks) for prerequisites, the separate desktop test tools, and a clean Ubuntu 24.04 reproduction with Docker.
 
 ## Build and launch
 

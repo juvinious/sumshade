@@ -95,11 +95,14 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
       # Keep identical to packaging/INSTALL.txt and README.md.
       RUNTIME_PACKAGES: libqt6widgets6t64 libqt6network6t64 qt6-qpa-plugins libxcb1
-      # Test-only tools for scripts/check-install.sh and
-      # scripts/check-installed-desktop.sh; never part of the runtime list.
+      # Test-only tools, never part of the runtime list. check-install.sh needs
+      # python3. check-installed-desktop.sh checks for Xvfb (xvfb), xauth,
+      # mcookie (util-linux), xdotool, xwininfo and xprop (x11-utils), xclip,
+      # gtk-launch (libgtk-3-bin), libX11.so.6 (libx11-6) and stalonetray, and
+      # its --require-wm phase needs xfwm4, xfconfd (xfconf) and dbus-daemon.
       DESKTOP_TEST_TOOLS: >-
-        python3 xvfb xauth xdotool x11-utils xclip stalonetray
-        dbus-daemon dbus-bin at-spi2-core python3-gi gir1.2-atspi-2.0 procps
+        python3 xvfb xauth util-linux xdotool x11-utils xclip libgtk-3-bin
+        libx11-6 stalonetray xfwm4 xfconf dbus-daemon
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -151,8 +154,9 @@ jobs:
         run: |
           runuser -u tester -- env HOME=/home/tester TMPDIR=/tmp \
             ./scripts/check-install.sh --archive "/home/tester/dist/$ARCHIVE"
+      # Both phases are mandatory: bare X11 with stalonetray, then XFWM 4.
       - name: Check the installed app on a private desktop as a regular user
         working-directory: /home/tester/src
         run: |
           runuser -u tester -- env HOME=/home/tester TMPDIR=/tmp \
-            ./scripts/check-installed-desktop.sh --archive "/home/tester/dist/$ARCHIVE"
+            ./scripts/check-installed-desktop.sh --archive "/home/tester/dist/$ARCHIVE" --require-wm

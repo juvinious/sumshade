@@ -54,14 +54,17 @@ install (including symlinks), and changes nothing in that case. Quit Sumshade
 from its tray menu before upgrading; a running copy keeps using the old
 executable until it exits.
 
-Uninstall (either works; use the same HOME and XDG_DATA_HOME as when
+Uninstall (any of these; use the same HOME and XDG_DATA_HOME as when
 installing):
 
-    ~/.local/share/sumshade-installer/uninstall.sh
+    ~/.local/share/sumshade-installer/uninstall.sh       (default)
+    "$XDG_DATA_HOME/sumshade-installer/uninstall.sh"     (custom absolute
+                                                          XDG_DATA_HOME)
     ./uninstall.sh            (from the extracted archive)
 
 Uninstalling removes only the files listed above, and only if they are
-unchanged since installation. It does not stop a running Sumshade. Session
+unchanged since installation. With a different XDG_DATA_HOME than the
+install it refuses and removes nothing. It does not stop a running Sumshade. Session
 data and history in $XDG_STATE_HOME/sumshade (default
 ~/.local/state/sumshade) are always kept, through reinstall and uninstall.
 

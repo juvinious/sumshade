@@ -30,40 +30,82 @@ This mode also requires `Xvfb`, `xvfb-run`, `xauth`, `xdotool`, `xclip`, `timeou
 These checks exercise the prebuilt release archive without a tag, a release, or changes to your own home directory. Use a **test version** such as `v0.0.0` in place of a real tag; it only sets the archive name and the About text.
 
 ```sh
-./scripts/check-install.sh --build v0.0.0          # build with package-linux.sh, then check
-./scripts/check-install.sh --archive PATH          # check an existing archive
-./scripts/check-installed-desktop.sh --archive PATH
+./scripts/package-linux.sh --version v0.0.0 --build --output-dir DIR   # build the archive and .sha256
+(cd DIR && sha256sum --check --strict sumshade-v0.0.0-linux-x86_64.tar.gz.sha256)
+./scripts/check-install.sh --archive DIR/sumshade-v0.0.0-linux-x86_64.tar.gz
+./scripts/check-installed-desktop.sh --archive DIR/sumshade-v0.0.0-linux-x86_64.tar.gz --require-wm
 ```
 
-- `check-install.sh --build` runs `./scripts/package-linux.sh --version v0.0.0 --build` in a scratch directory. This needs the [build prerequisites](../README.md#build-and-launch), including `pkg-config` and XCB development files so the archive matches a release build. To keep the archive, run `./scripts/package-linux.sh --version v0.0.0 --build --output-dir DIR` directly and check `DIR/sumshade-v0.0.0-linux-x86_64.tar.gz` with `--archive`. Verify `sha256sum --check` with its `.sha256` file first.
-- `check-install.sh --archive` extracts the archive into a temporary directory and tests its layout and `SHA256SUMS`. It runs install, reinstall, upgrade, refusal, and uninstall cases in temporary homes, including preservation of unrelated files, session, and history. It then starts the installed executable and the desktop entry's `Exec` from `/` on Qt's `offscreen` plugin. It needs Bash, `tar`, `gzip`, `sha256sum`, GNU `timeout`, `find`, `cmp`, and Python 3, plus the archive's runtime packages and `qt6-qpa-plugins` for `offscreen`. `desktop-file-validate` is used when present.
-- `check-installed-desktop.sh --archive` installs the same archive for a scratch user and checks the installed app and repeat launches on a private desktop. That script owns and documents its own prerequisites; this repository does not duplicate them here.
-- `check-install.sh --fixture` packages a stand-in script and proves installer behavior only. It is not evidence for the real archive or application.
+`./scripts/check-linux-archive.sh --build v0.0.0 [--require-wm]` runs those four steps on one freshly built file in a scratch directory and removes it afterward. `./scripts/check-install.sh --build v0.0.0` builds and runs only the lifecycle check.
 
-GitHub Actions runs the real-archive checks without a tag. In **Linux CI** (pull requests and pushes to `main`), `linux-archive` builds `sumshade-v0.0.0-linux-x86_64.tar.gz` on Ubuntu 24.04, verifies its digest, runs `check-install.sh --archive`, and keeps the archive as a short-lived workflow artifact. `linux-archive-runtime` downloads that artifact into a clean `ubuntu:24.04` container and verifies the digest. It installs only the documented runtime packages (`libqt6widgets6t64 libqt6network6t64 qt6-qpa-plugins libxcb1`) and fails if a development package is present or if `ldd` reports a missing library for `sumshade` or the `xcb` and `offscreen` plugins. Only then does it install the desktop test tools, as a separate step, and run both archive checks as an unprivileged user. The draft-release workflow repeats the same jobs for the tagged version before it attaches anything (see [releasing](releasing.md)). Keep the runtime list identical in `packaging/INSTALL.txt`, the README, and both workflows. The test-tool list (`DESKTOP_TEST_TOOLS` in the workflows) must cover what `check-installed-desktop.sh` requires and is not a runtime requirement.
+- **Building** with `package-linux.sh --build` needs the [build prerequisites](../README.md#build-and-launch), including `pkg-config` and XCB development files so the archive matches a release build.
+- **`check-install.sh --archive`** extracts the archive into a temporary directory and tests its layout and `SHA256SUMS`. It runs install, reinstall, upgrade, refusal, and uninstall cases in temporary homes, including preservation of unrelated files, session, and history. It then starts the installed executable and the desktop entry's `Exec` from `/` on Qt's `offscreen` plugin. It needs Bash, `tar`, `gzip`, `sha256sum`, GNU `timeout`, `find`, `sort`, `cmp`, and Python 3, plus the archive's runtime packages (`qt6-qpa-plugins` provides `offscreen`). `desktop-file-validate` is used when present.
+- **`check-installed-desktop.sh --archive`** installs the same archive into a scratch home, then uses a private, cookie-authenticated Xvfb display with the `stalonetray` XEmbed tray host. It launches the desktop entry with `gtk-launch`, hides the calculator, and runs the absolute installed path as a shortcut would. It checks that the same process reappears with one window, one tray icon, and its pending input. It also runs the installed executable directly. **Phase 1** runs with no window manager. **Phase 2** repeats the cycle under XFWM 4, recording focus without asserting it. Without XFWM it is reported as a limitation, unless `--require-wm` is given, in which case it fails. Native Wayland is not exercised. See [`tests/install/desktop-check-results.md`](../tests/install/desktop-check-results.md) for the script's own notes.
+- **`check-install.sh --fixture`** packages a stand-in script and proves installer behavior only. It is not evidence for the real archive or application.
 
-To reproduce the clean runtime check locally on any Linux host with Docker, build the archive in one `ubuntu:24.04` container and check it in another. Keep the checkout read-only and copy it inside:
+### Desktop test tools
+
+The tools below are needed only for testing and are **not** runtime requirements. Keep them separate from the runtime packages. On Ubuntu 24.04, install them with `--no-install-recommends`:
+
+| Package | Used for |
+| --- | --- |
+| `python3` | both checks |
+| `xvfb`, `xauth`, `util-linux` (`mcookie`) | private, cookie-authenticated display |
+| `xdotool`, `x11-utils` (`xwininfo`, `xprop`), `xclip`, `libx11-6` (`libX11.so.6`) | input and observation |
+| `libgtk-3-bin` (`gtk-launch`) | launching the installed desktop entry |
+| `stalonetray` (`universe`) | XEmbed tray host; alternatively, `--fetch-tray-host` fetches it with `apt-get download` |
+| `xfwm4`, `xfconf` (`xfconfd`), `dbus-daemon` | the window-manager phase, which `--require-wm` makes mandatory |
+
+`DESKTOP_TEST_TOOLS` in both workflows is exactly this list.
+
+### Archive checks in GitHub Actions
+
+GitHub Actions runs the real-archive checks without a tag. In **Linux CI** (pull requests and pushes to `main`), `linux-archive` builds `sumshade-v0.0.0-linux-x86_64.tar.gz` on Ubuntu 24.04 with `package-linux.sh`, verifies that the output directory holds only the tarball and its `.sha256`, and checks the digest. It then runs `check-install.sh --archive` and keeps the archive as a short-lived workflow artifact.
+
+`linux-archive-runtime` downloads that artifact into a clean `ubuntu:24.04` container, then:
+
+1. Verifies the digest.
+2. Installs only the documented runtime packages (`libqt6widgets6t64 libqt6network6t64 qt6-qpa-plugins libxcb1`).
+3. Fails if a development package is present, or if `ldd` reports a missing library for `sumshade` or for the `xcb` and `offscreen` plugins.
+4. In a separate step, installs the desktop test tools.
+5. As an unprivileged user, runs `check-install.sh --archive` and `check-installed-desktop.sh --archive --require-wm`.
+
+**Both desktop phases are mandatory in CI** (bare X11 and XFWM 4). The draft-release workflow repeats the same jobs, with identical runtime steps, for the tagged version before attaching anything (see [releasing](releasing.md)). Keep the runtime list identical in `packaging/INSTALL.txt`, the README, and both workflows.
+
+### Reproduce the clean runtime check with Docker
+
+On any x86-64 Linux host with Docker, build the archive in one `ubuntu:24.04` container and check it in a fresh one. The checkout is mounted read-only and copied inside. The second container repeats the workflow's runtime steps in order:
 
 ```sh
 dist=$(mktemp -d)
 docker run --rm -v "$PWD:/src:ro" -v "$dist:/out" ubuntu:24.04 bash -euc '
-  apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    build-essential cmake pkg-config qt6-base-dev libqt6widgets6t64 qt6-qpa-plugins libxcb1-dev
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake pkg-config qt6-base-dev libqt6widgets6t64 qt6-qpa-plugins libxcb1-dev \
+    desktop-file-utils python3
   cp -a /src /tmp/src
   /tmp/src/scripts/package-linux.sh --version v0.0.0 --build --output-dir /tmp/dist
+  /tmp/src/scripts/check-install.sh --archive /tmp/dist/sumshade-v0.0.0-linux-x86_64.tar.gz
   cp /tmp/dist/* /out/ && chown -R "$(stat -c %u:%g /out)" /out'
 docker run --rm -v "$PWD:/src:ro" -v "$dist:/dist:ro" ubuntu:24.04 bash -euc '
-  apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+  export DEBIAN_FRONTEND=noninteractive
+  a=sumshade-v0.0.0-linux-x86_64.tar.gz
+  cd /dist && sha256sum --check --strict "$a.sha256" && cd /
+  apt-get update && apt-get install -y --no-install-recommends \
     libqt6widgets6t64 libqt6network6t64 qt6-qpa-plugins libxcb1
-  ldd /usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqxcb.so | { ! grep "not found"; }
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3
+  if dpkg-query -W -f "\${Package}\n" | grep -E -- "-dev\$|^build-essential\$|^cmake\$|^g\+\+"; then exit 1; fi
+  x=$(mktemp -d) && tar -xzf "/dist/$a" -C "$x"
+  for f in "$x/${a%.tar.gz}/bin/sumshade" /usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libq{xcb,offscreen}.so; do
+    ldd "$f" | { ! grep "not found"; }
+  done
+  apt-get install -y --no-install-recommends python3 xvfb xauth util-linux xdotool x11-utils xclip \
+    libgtk-3-bin libx11-6 stalonetray xfwm4 xfconf dbus-daemon
   useradd -m tester && cp -a /src /dist /home/tester/ && chown -R tester: /home/tester
-  cd /home/tester/dist && sha256sum --check sumshade-v0.0.0-linux-x86_64.tar.gz.sha256
-  runuser -u tester -- env HOME=/home/tester /home/tester/src/scripts/check-install.sh \
-    --archive /home/tester/dist/sumshade-v0.0.0-linux-x86_64.tar.gz'
+  cd /home/tester/src
+  runuser -u tester -- env HOME=/home/tester TMPDIR=/tmp ./scripts/check-install.sh --archive "/home/tester/dist/$a"
+  runuser -u tester -- env HOME=/home/tester TMPDIR=/tmp \
+    ./scripts/check-installed-desktop.sh --archive "/home/tester/dist/$a" --require-wm'
 ```
-
-Add the desktop test tools and `check-installed-desktop.sh` to the second container the same way the workflows do.
 
 ## Nested XFCE StatusNotifier coverage
 
