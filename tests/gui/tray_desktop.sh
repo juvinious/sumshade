@@ -625,3 +625,113 @@ await 'Delete did not reset the calculation after disabling the option' copy_is 
 check_history_labels '5+4 = 9'
 quit_from_tray
 printf 'X11 tray: opt-in clears History immediately and across restarts, can be turned off, and never affects character deletion.\n'
+
+# Single-instance launch with a real tray host. A repeat command (the same
+# installed or built executable, same user, runtime directory and display)
+# must show the existing calculator and exit, never adding a second process,
+# window or tray icon. This bare server has no WM, so focus is not checked.
+export XDG_STATE_HOME="$scratch/launch-state" XDG_CONFIG_HOME="$scratch/launch-config"
+mkdir -m 700 "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"
+docked_icons() {
+    local tree id count=0
+    tree=$(xwininfo -id "$tray" -tree) || return 1
+    while read -r id; do
+        if xprop -id "$id" _XEMBED_INFO 2>/dev/null | grep -q '^_XEMBED_INFO.*=' && viewable "$id"; then
+            count=$((count + 1))
+        fi
+    done < <(awk '$1 ~ /^0x[0-9a-f]+$/ { print $1 }' <<< "$tree")
+    printf '%s\n' "$count"
+}
+one_icon() { [[ $(docked_icons) == 1 ]]; }
+only_calculator() {
+    local windows
+    windows=$(xdotool search --maxdepth 1 --onlyvisible --all --name '^Sumshade$' 2>/dev/null) || return 1
+    [[ $windows == "$calculator" && $(xdotool getwindowpid "$calculator") == "$app_pid" ]]
+}
+repeat_launch() {
+    local status=0
+    # Like a desktop shortcut: no arguments, the platform comes from DISPLAY.
+    timeout -k 2s 10s "$app" > repeat.log 2>&1 || status=$?
+    (( status == 0 )) || fail "repeat launch exited with status $status"
+    if app_stopped; then fail 'repeat launch stopped the running calculator'; fi
+}
+check_single() {
+    await "$1: the repeat launch left more than one docked icon" one_icon
+    sleep 0.5  # A late second registration would appear by now.
+    one_icon || fail "$1: a second tray icon appeared"
+    icon_docked || fail "$1: lost the docked icon"  # Not a restarted process's old icon.
+    only_calculator || fail "$1: expected only calculator $calculator from process $app_pid"
+}
+
+start_app launch.log
+first_pid=$app_pid
+check_single 'startup'
+focus_display
+xdotool key 2 plus 3
+await 'calculator did not display the pending expression 2+3' copy_is '2+3'
+hide_calculator
+repeat_launch
+await 'repeat launch did not show the tray-hidden calculator' calculator_visible
+# Reopening recreates the native X window (as with the tray icon), so check
+# that the only calculator belongs to the first process and kept its input.
+calculator=$found
+check_single 'hidden in tray'
+focus_display
+await 'repeat launch lost the pending expression' copy_is '2+3'
+
+xdotool windowraise "$sentinel"
+await 'sentinel could not cover the calculator before a repeat launch' above "$sentinel" "$calculator"
+repeat_launch
+await 'repeat launch did not raise the covered calculator' above "$calculator" "$sentinel"
+check_single 'visible but covered'
+focus_display
+xdotool key 4 Return
+await 'calculator did not continue the same expression after repeat launches' copy_is 36
+printf 'X11 tray: Escape then repeat launch reopened the same process and window with its input, raised it when covered, and kept one tray icon.\n'
+
+# Tray Quit releases the endpoint: the next command is a new primary.
+quit_from_tray
+start_app launch-after-quit.log
+[[ $app_pid != "$first_pid" ]] || fail 'expected a new process after Quit'
+check_single 'after Quit'
+focus_display
+await 'relaunch after Quit did not restore the result' copy_is 36
+
+# A killed instance leaves a stale endpoint, which must not block a new primary.
+kill -KILL "$app_pid"
+wait "$app_pid" 2>/dev/null || true
+unset 'children[-1]'
+no_icon() { [[ $(docked_icons) == 0 ]]; }
+await 'the killed instance kept its tray icon' no_icon
+start_app launch-after-kill.log
+check_single 'after a stale endpoint'
+focus_display
+await 'stale recovery did not restore the result' copy_is 36
+hide_calculator
+repeat_launch
+await 'repeat launch did not show the calculator after stale recovery' calculator_visible
+calculator=$found
+check_single 'after stale recovery'
+quit_from_tray
+
+# Two launches at once leave one calculator, one process and one icon.
+"$app" -platform xcb > race-a.log 2>&1 &
+race_a=$!
+children+=("$race_a")
+"$app" -platform xcb > race-b.log 2>&1 &
+race_b=$!
+children+=("$race_b")
+race_settled() {
+    local alive=0
+    if kill -0 "$race_a" 2>/dev/null; then alive=$((alive + 1)); fi
+    if kill -0 "$race_b" 2>/dev/null; then alive=$((alive + 1)); fi
+    (( alive == 1 ))
+}
+await 'simultaneous launches did not settle on one process' race_settled
+if kill -0 "$race_a" 2>/dev/null; then app_pid=$race_a loser=$race_b; else app_pid=$race_b loser=$race_a; fi
+wait "$loser" || fail 'the losing simultaneous launch did not exit cleanly'
+await 'the surviving launch did not show one calculator' calculator_visible
+calculator=$found
+check_single 'simultaneous launches'
+quit_from_tray
+printf 'X11 tray: normal Quit, stale endpoint recovery and simultaneous launches kept one instance and one tray icon.\n'

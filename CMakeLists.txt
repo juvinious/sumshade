@@ -5,7 +5,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network)
+include(GNUInstallDirs)
 
 # The CMake project version is not a release identifier. Versioned builds
 # must explicitly supply their release tag (also works for source archives).
@@ -42,8 +43,19 @@ if(PkgConfig_FOUND)
     endif()
 endif()
 
+# Single-instance launch: a repeat command shows the running calculator.
+add_library(calculator_launch STATIC app/launch/single_instance.cpp)
+target_link_libraries(calculator_launch PUBLIC Qt6::Network)
+
 add_executable(sumshade app/main.cpp)
-target_link_libraries(sumshade PRIVATE calculator_widgets calculator_session)
+target_link_libraries(sumshade PRIVATE calculator_widgets calculator_session calculator_launch)
+
+# Install layout used for release staging (e.g. --prefix <stage>):
+#   bin/sumshade and share/applications/sumshade.desktop.
+# packaging/sumshade.desktop is the desktop entry source maintained with the
+# release packaging; it is an install input, not generated here.
+install(TARGETS sumshade RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(FILES packaging/sumshade.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
 
 include(CTest)
 if(BUILD_TESTING)
