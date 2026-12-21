@@ -45,24 +45,41 @@ produce a pass.
 
 ## Prerequisites (Ubuntu 24.04 x86-64)
 
-Runtime for the archive itself, as listed in the package's `INSTALL.txt`:
-`libqt6widgets6t64 qt6-qpa-plugins libxcb1 libxcb-cursor0`.
+These are the current lists, kept identical to `RUNTIME_PACKAGES` and
+`DESKTOP_TEST_TOOLS` in `.github/workflows/ci.yml` and `release.yml`, the
+package's `INSTALL.txt` and `docs/testing.md`.
 
-For this check:
+Runtime for the archive itself (no development packages):
 
-    sudo apt install xvfb xauth util-linux xdotool x11-utils xclip \
-        libgtk-3-bin python3 libx11-6 stalonetray \
-        xfwm4 xfconf dbus-daemon   # window-manager phase (dbus on older releases)
+    sudo apt install libqt6widgets6t64 libqt6network6t64 qt6-qpa-plugins libxcb1
+
+`libqt6network6t64` provides Qt Network (`libQt6Network.so.6`), which the
+single-instance launcher links against.
+
+Test-only tools for this check, never runtime requirements:
+
+    sudo apt install --no-install-recommends python3 xvfb xauth util-linux \
+        xdotool x11-utils xclip libgtk-3-bin libx11-6 stalonetray \
+        xfwm4 xfconf dbus-daemon   # last three: window-manager phase
 
 `stalonetray` is in `universe`. Without installing it, `--fetch-tray-host`
 uses `apt-get download stalonetray` and extracts it into the temporary tree
 (no installation, no privileges; needs existing APT indexes and network).
 
-## Recorded run
+## Recorded run (historical)
 
-- Host: Ubuntu 26.04.1 LTS x86-64 (the documented target is 24.04; package
-  names above are the 24.04 ones and were not re-verified on a 24.04 host).
-  Caller session X11, not used by the check.
+This run predates the current prerequisite lists above and is kept as
+recorded. It is **not** a clean Ubuntu 24.04 (Noble) verification; the clean
+24.04 runtime check is the `linux-archive-runtime` workflow job (see
+`docs/testing.md`).
+
+- Host OS exercised: Ubuntu 26.04.1 LTS x86-64, not the documented 24.04
+  target. Packages were installed for that host, not from the lists above,
+  which were not re-verified on a 24.04 host by this run.
+- Desktop environments exercised: only a private Xvfb display, bare (no
+  window manager) and then under XFWM 4 with the stalonetray XEmbed tray. The
+  caller's own X11 session was not used. No full desktop session (GNOME, KDE,
+  Xfce panel) and no Wayland or XWayland session was exercised.
 - Archive provenance: built from commit
   `86cdc63e636ee39f2e60d2bf693626ac98344aa8` with
   `scripts/package-linux.sh --version v0.0.1 --build --output-dir /tmp/sumshade-art`
