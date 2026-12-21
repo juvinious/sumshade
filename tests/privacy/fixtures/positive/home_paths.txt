@@ -1,0 +1,5 @@
+# Synthetic leaks: none of these accounts exist; they only exercise the rules.
+Built in /home/fixture-leaker/projects/sumshade/build
+Config copied from /Users/fixtureperson/Library/Preferences
+Exec=file:///home/fixture-leaker/.local/bin/sumshade
+Windows note: C:\Users\fixtureperson\AppData\Local

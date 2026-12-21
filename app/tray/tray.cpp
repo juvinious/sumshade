@@ -17,9 +17,9 @@
 
 namespace {
 
-// The project's main branch tracks upstream/main; remote.upstream.url is
-// git@github.com:juvinious/sumshade.git. Keep the canonical HTTPS link in the
-// binary so About also works in source archives and downstream checkouts.
+// Keep the canonical public HTTPS repository link in the binary so About also
+// works in source archives and downstream checkouts, independent of any
+// developer's local Git remote configuration.
 constexpr auto repositoryUrl = "https://github.com/juvinious/sumshade";
 constexpr qsizetype historyMenuLimit = 5;
 constexpr qsizetype expressionPreviewLimit = 10;

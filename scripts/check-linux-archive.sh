@@ -11,7 +11,9 @@
 #      SCRATCH/dist/sumshade-vX.Y.Z-linux-x86_64.tar.gz, a readable regular
 #      file, never a fixture.
 #   2. The generated SHA-256 sidecar (ARCHIVE.sha256) is required and verified
-#      with `sha256sum --check`; the digest is reported.
+#      with `sha256sum --check`; the digest is reported. The archive is then
+#      privacy-scanned (scripts/privacy_scan.py --archive) with the checkout and
+#      scratch paths as forbidden values; output is redacted.
 #   3. scripts/check-install.sh --archive ARCHIVE (temporary-home install,
 #      reinstall, uninstall and offscreen launch checks).
 #   4. scripts/check-installed-desktop.sh --archive ARCHIVE [options]
@@ -55,10 +57,10 @@ done
 [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--build needs a version of the form vX.Y.Z (got '$version')."
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-for script in package-linux.sh check-install.sh check-installed-desktop.sh; do
+for script in package-linux.sh privacy_scan.py check-install.sh check-installed-desktop.sh; do
     [[ -r $root/scripts/$script ]] || fail "missing prerequisite scripts/$script."
 done
-for tool in bash uname mktemp sha256sum tail cmake; do
+for tool in bash uname mktemp sha256sum tail cmake python3; do
     command -v "$tool" >/dev/null || fail "missing prerequisite $tool."
 done
 
@@ -78,7 +80,7 @@ cleanup() {
     trap '' HUP INT TERM
     chmod -R u+rwX -- "$scratch" 2>/dev/null || true
     if ! rm -rf -- "$scratch"; then
-        printf '%s: could not remove %s\n' "$prog" "$scratch" >&2
+        printf '%s: could not remove <scratch>\n' "$prog" >&2
         status=1
     fi
     exit "$status"
@@ -88,48 +90,59 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 case "$scratch/" in
-    "$root"/*) fail "TMPDIR must be outside the checkout ($scratch)." ;;
+    "$root"/*) fail "TMPDIR must be outside the checkout." ;;
 esac
-printf '%s: scratch: %s\n' "$prog" "$scratch"
+# Diagnostics use neutral labels, never the checkout, scratch or archive paths
+# (they can carry a user name; check-portable-archive.sh asserts this).
+arch_label='<release archive>'
+printf '%s: scratch: <scratch> (a new directory under TMPDIR; path withheld)\n' "$prog"
 
 # 1. Build the real archive and capture the exact emitted path.
 dist="$scratch/dist"
-printf '%s: building: scripts/package-linux.sh --version %s --build --output-dir %s\n' "$prog" "$version" "$dist"
+printf '%s: building: scripts/package-linux.sh --version %s --build --output-dir <scratch>/dist\n' "$prog" "$version"
 if ! package_out=$(bash "$root/scripts/package-linux.sh" --version "$version" --build --output-dir "$dist"); then
     fail 'scripts/package-linux.sh --build failed.'
 fi
 archive=$(tail -n 1 <<< "$package_out")
 name="sumshade-$version-linux-x86_64.tar.gz"
 [[ $archive == "$dist/$name" ]] ||
-    fail "package-linux.sh emitted '$archive', expected '$dist/$name'."
-[[ $archive != *FIXTURE* ]] || fail "refusing fixture archive $archive."
+    fail "package-linux.sh did not emit the expected <scratch>/dist/$name."
+[[ $archive != *FIXTURE* ]] || fail "refusing a fixture archive."
 [[ -f $archive && ! -L $archive && -r $archive && -s $archive ]] ||
-    fail "emitted archive is not a non-empty readable regular file: $archive"
+    fail "emitted $arch_label is not a non-empty readable regular file."
 
 # 2. Require and verify the SHA-256 sidecar.
 sidecar="$archive.sha256"
-[[ -f $sidecar && -r $sidecar ]] || fail "missing SHA-256 sidecar $sidecar."
+[[ -f $sidecar && -r $sidecar ]] || fail "missing SHA-256 sidecar for the $arch_label."
 read -r digest sidecar_name extra < "$sidecar" || true
 [[ $digest =~ ^[0-9a-f]{64}$ && $sidecar_name == "$name" && -z ${extra-} && $(wc -l < "$sidecar") -eq 1 ]] ||
-    fail "malformed SHA-256 sidecar $sidecar: $(head -c 200 -- "$sidecar")"
+    fail "malformed SHA-256 sidecar for the $arch_label."
 (cd -- "$dist" && sha256sum --check --strict -- "$name.sha256" >&2) ||
-    fail "SHA-256 sidecar does not match $archive."
-printf '%s: artifact: %s\n' "$prog" "$archive"
+    fail "SHA-256 sidecar does not match the $arch_label."
+printf '%s: artifact: %s (<scratch>/dist/%s)\n' "$prog" "$arch_label" "$name"
 printf '%s: sha256: %s (verified against %s)\n' "$prog" "$digest" "$(basename -- "$sidecar")"
 
+# 2b. Privacy scan of the payload (member names, tar/gzip metadata, the
+#     executable's ASCII/UTF-16 strings and packaged docs). The checkout and
+#     scratch paths are forbidden values, compared in memory and never printed.
+printf '%s: running: scripts/privacy_scan.py --archive %s\n' "$prog" "$arch_label"
+SUMSHADE_PRIVACY_FORBID="$root"$'\n'"$scratch"${SUMSHADE_PRIVACY_FORBID:+$'\n'"$SUMSHADE_PRIVACY_FORBID"} \
+    python3 -B "$root/scripts/privacy_scan.py" --archive "$archive" ||
+    fail "scripts/privacy_scan.py --archive reported findings (redacted above)."
+
 # 3. Lifecycle and offscreen launch checks on that file.
-printf '%s: running: scripts/check-install.sh --archive %s\n' "$prog" "$archive"
+printf '%s: running: scripts/check-install.sh --archive %s\n' "$prog" "$arch_label"
 bash "$root/scripts/check-install.sh" --archive "$archive" ||
     fail "scripts/check-install.sh --archive failed (exit $?)."
 
 # 4. Desktop entry, tray and shortcut checks on the same file.
-printf '%s: running: scripts/check-installed-desktop.sh --archive %s%s\n' "$prog" "$archive" \
+printf '%s: running: scripts/check-installed-desktop.sh --archive %s%s\n' "$prog" "$arch_label" \
     "${desktop_opts[*]:+ ${desktop_opts[*]}}"
 bash "$root/scripts/check-installed-desktop.sh" --archive "$archive" "${desktop_opts[@]}" ||
     fail "scripts/check-installed-desktop.sh --archive failed (exit $?)."
 
 # The file must be unchanged after both checks.
 (cd -- "$dist" && sha256sum --check --strict --quiet -- "$name.sha256") ||
-    fail "archive changed during the checks: $archive"
+    fail "the $arch_label changed during the checks."
 printf '%s: PASS: %s (sha256 %s) passed check-install.sh and check-installed-desktop.sh on %s %s.\n' \
     "$prog" "$name" "$digest" "$(uname -s)" "$(uname -m)"
