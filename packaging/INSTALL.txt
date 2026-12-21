@@ -1,0 +1,40 @@
+Sumshade for Linux (prebuilt, x86-64, built on Ubuntu 24.04)
+=============================================================
+
+This archive contains a prebuilt Sumshade executable and a per-user
+installer. Installing needs no root access and no compiler.
+
+Runtime packages (Ubuntu 24.04):
+
+    sudo apt install libqt6widgets6t64 qt6-qpa-plugins libxcb1 libxcb-cursor0
+
+Optional, for native Wayland instead of XWayland: qt6-wayland.
+
+Install (from the extracted directory):
+
+    ./install.sh
+
+This installs, for the current user only:
+
+    ~/.local/bin/sumshade
+    $XDG_DATA_HOME/applications/sumshade.desktop
+        (or ~/.local/share/applications/sumshade.desktop when XDG_DATA_HOME
+         is unset, empty or not an absolute path)
+    $XDG_DATA_HOME/sumshade-installer/{manifest,uninstall.sh}
+        (installer bookkeeping, same data-directory rule)
+
+Running ./install.sh again updates or reinstalls those files. The installer
+refuses to overwrite files it did not install (including symlinks), and
+changes nothing in that case.
+
+Uninstall (either works; use the same XDG_DATA_HOME as when installing):
+
+    ~/.local/share/sumshade-installer/uninstall.sh
+    ./uninstall.sh            (from the extracted archive)
+
+Uninstalling removes only the files listed above, and only if they are
+unchanged since installation. Session data and history in
+$XDG_STATE_HOME/sumshade (default ~/.local/state/sumshade) are kept.
+
+For keyboard shortcuts, bind the full executable path, for example
+/home/you/.local/bin/sumshade.
