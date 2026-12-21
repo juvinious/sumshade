@@ -184,6 +184,54 @@ grep -q 'kept .*sumshade-installer' "$last_out" || fail "kept-directory message"
 [[ "$(snapshot "$h")" == "$before" ]] || fail "unrelated files, session or history changed:"$'\n'"$(diff <(printf '%s\n' "$before") <(snapshot "$h"))"
 pass "install/reinstall/uninstall preserve unrelated files, session and history"
 
+# --- initially empty pre-existing installer directory is never removed ----
+for which in default custom; do
+    new_home
+    if [[ "$which" == default ]]; then xdg=-unset-; data="$h/.local/share"; else xdg="$h/my xdg data"; data="$xdg"; fi
+    mkdir -p -- "$data/sumshade-installer" "$data/applications" "$h/.local/bin"
+    before=$(snapshot "$h")
+    expect_ok "$h" "$xdg" "$pkg/install.sh"
+    check_installed "$h" "$data"
+    grep -q '^dir	meta	preexisting$' "$data/sumshade-installer/manifest" || fail "preexisting provenance not recorded"
+    expect_ok "$h" "$xdg" "$pkg/install.sh"
+    grep -q 'reinstalled' "$last_out" || fail "reinstall message (empty pre-existing dir)"
+    grep -q '^dir	meta	preexisting$' "$data/sumshade-installer/manifest" || fail "provenance lost on reinstall"
+    expect_ok "$h" "$xdg" "$data/sumshade-installer/uninstall.sh"
+    check_absent "$h" "$data"
+    [[ -d "$data/sumshade-installer" && ! -L "$data/sumshade-installer" ]] || fail "pre-existing empty installer directory removed"
+    [[ -z "$(ls -A -- "$data/sumshade-installer")" ]] || fail "pre-existing installer directory not left empty"
+    grep -q 'kept .*sumshade-installer because it existed before' "$last_out" || fail "kept pre-existing directory message"
+    [[ "$(snapshot "$h")" == "$before" ]] || fail "empty pre-existing dir: tree changed"
+    # A later fresh install into the same (now our-history-free) directory still treats it as pre-existing.
+    expect_ok "$h" "$xdg" "$pkg/install.sh"
+    expect_ok "$h" "$xdg" "$pkg/uninstall.sh"
+    [[ -d "$data/sumshade-installer" ]] || fail "pre-existing empty installer directory removed on second cycle"
+    pass "initially empty pre-existing installer directory kept through install/reinstall/uninstall ($which data home)"
+done
+
+# Directory created by the installer: provenance survives reinstall and it is removed.
+new_home
+expect_ok "$h" -unset- "$pkg/install.sh"
+grep -q '^dir	meta	created$' "$h/.local/share/sumshade-installer/manifest" || fail "created provenance not recorded"
+expect_ok "$h" -unset- "$pkg/install.sh"
+grep -q '^dir	meta	created$' "$h/.local/share/sumshade-installer/manifest" || fail "created provenance lost on reinstall"
+expect_ok "$h" -unset- "$pkg/uninstall.sh"
+[[ ! -e "$h/.local/share/sumshade-installer" ]] || fail "installer-created directory kept"
+pass "installer-created directory keeps provenance through reinstall and is removed"
+
+# Manifest without provenance (unknown): keep the directory conservatively.
+new_home
+expect_ok "$h" -unset- "$pkg/install.sh"
+m="$h/.local/share/sumshade-installer/manifest"
+grep -v '^dir	' "$m" > "$m.tmp" && mv -f -- "$m.tmp" "$m"
+expect_ok "$h" -unset- "$pkg/install.sh"
+grep -q '^dir	' "$m" && fail "unknown provenance was upgraded on reinstall"
+expect_ok "$h" -unset- "$pkg/uninstall.sh"
+check_absent "$h" "$h/.local/share"
+[[ -d "$h/.local/share/sumshade-installer" ]] || fail "directory of unknown provenance removed"
+grep -q 'did not record creating it' "$last_out" || fail "unknown provenance message"
+pass "unknown directory provenance is kept"
+
 # --- collisions before install ---------------------------------------------
 collide() {
     local label=$1 setup=$2 before

@@ -17,6 +17,10 @@
 # Ownership: the manifest records each path and the SHA-256 of every version
 # of that file the installer wrote. A path counts as Sumshade-owned only when
 # it is a regular file (not a symlink) whose contents match a recorded hash.
+# The manifest also records whether the installer created the
+# sumshade-installer directory ("dir meta created") or found it already there
+# ("dir meta preexisting"); uninstall removes the directory only when it is
+# recorded as created, and keeps it when the provenance is unknown.
 # Anything else at a target path is refused, never followed, replaced or
 # deleted. Session data and history ($XDG_STATE_HOME/sumshade or
 # ~/.local/state/sumshade) are never touched.
@@ -197,9 +201,11 @@ check_dir_usable() {
 # checking it and its directory are real (not symlinked) installer files.
 declare -A MANIFEST_HASHES=()
 HAVE_MANIFEST=0
+META_ORIGIN=unknown
 load_manifest() {
     MANIFEST_HASHES=()
     HAVE_MANIFEST=0
+    META_ORIGIN=unknown
     if [[ -L "$META_DIR" ]]; then
         die "$META_DIR is a symlink; refusing to use it. Remove it if it is not yours to keep."
     fi
@@ -226,6 +232,14 @@ load_manifest() {
         fi
         [[ -z "$line" ]] && continue
         IFS=$'\t' read -r kind role value <<< "$line"
+        if [[ "$kind" == dir ]]; then
+            [[ "$role" == meta ]] || die "$MANIFEST_PATH has an unknown entry: $line"
+            case "$value" in
+                created|preexisting) META_ORIGIN=$value ;;
+                *) die "$MANIFEST_PATH has an unknown entry: $line" ;;
+            esac
+            continue
+        fi
         case "$role" in
             bin|desktop|uninstaller) ;;
             *) die "$MANIFEST_PATH has an unknown entry: $line" ;;
@@ -290,6 +304,9 @@ write_manifest() {
         for role in "${ROLES[@]}"; do
             printf 'path\t%s\t%s\n' "$role" "$(role_path "$role")"
         done
+        case "$META_ORIGIN" in
+            created|preexisting) printf 'dir\tmeta\t%s\n' "$META_ORIGIN" ;;
+        esac
         for entry in "$@"; do
             printf 'hash\t%s\t%s\n' "${entry%% *}" "${entry#* }"
         done
@@ -434,7 +451,17 @@ do_install() {
     done
 
     PHASE=install
-    mkdir -p -- "$BIN_DIR" "$APPS_DIR" "$META_DIR" || die 'could not create the installation directories.'
+    mkdir -p -- "$BIN_DIR" "$APPS_DIR" "$(dirname -- "$META_DIR")" || die 'could not create the installation directories.'
+    # Establish who owns the bookkeeping directory. With a manifest, keep its
+    # recorded provenance (unknown stays unknown, so it is never removed).
+    # Without one, only a successful non -p mkdir proves we created it.
+    if mkdir -- "$META_DIR" 2>/dev/null; then
+        (( HAVE_MANIFEST )) || META_ORIGIN=created
+    else
+        [[ -L "$META_DIR" ]] && die "$META_DIR became a symlink; refusing to continue."
+        [[ -d "$META_DIR" ]] || die "could not create $META_DIR"
+        (( HAVE_MANIFEST )) || META_ORIGIN=preexisting
+    fi
     [[ -L "$META_DIR" ]] && die "$META_DIR became a symlink; refusing to continue."
 
     # Record old and new hashes first so an interrupted run stays recoverable.
@@ -521,8 +548,18 @@ do_uninstall() {
         die "$MANIFEST_PATH changed during uninstall; leaving it."
     fi
     rm -f -- "$MANIFEST_PATH" || die "could not remove $MANIFEST_PATH"
-    rmdir -- "$META_DIR" 2>/dev/null ||
-        note "kept $META_DIR because it contains other files."
+    case "$META_ORIGIN" in
+        created)
+            rmdir -- "$META_DIR" 2>/dev/null ||
+                note "kept $META_DIR because it contains other files."
+            ;;
+        preexisting)
+            note "kept $META_DIR because it existed before Sumshade was installed."
+            ;;
+        *)
+            note "kept $META_DIR because the installer did not record creating it."
+            ;;
+    esac
     PHASE=''
     note 'Sumshade uninstalled. Session data and history were kept.'
 }
