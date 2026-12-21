@@ -376,8 +376,13 @@ runtime_check() {
     if [[ -n "$missing" ]]; then
         printf '%s: error: Sumshade needs shared libraries that are not installed:\n' "$PROG" >&2
         printf '  %s\n' $missing >&2
-        printf '%s: on Ubuntu 24.04 install the runtime packages first, for example:\n' "$PROG" >&2
-        printf '  sudo apt install libqt6widgets6t64 qt6-qpa-plugins libxcb1 libxcb-cursor0\n' >&2
+        # Keep this package list identical to RUNTIME_PACKAGES in the
+        # workflows, packaging/INSTALL.txt and README.md.
+        printf '%s: on Ubuntu 24.04 install the runtime packages first (see INSTALL.txt):\n' "$PROG" >&2
+        printf '  sudo apt install libqt6widgets6t64 libqt6network6t64 qt6-qpa-plugins libxcb1\n' >&2
+        if [[ $'\n'"$missing" == *$'\n'libQt6Network.so* ]]; then
+            printf '%s: libQt6Network.so.6 (Qt Network) is in libqt6network6t64; Sumshade needs it for its single-instance launcher.\n' "$PROG" >&2
+        fi
         printf '%s: nothing was changed.\n' "$PROG" >&2
         exit 1
     fi
