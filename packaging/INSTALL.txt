@@ -1,0 +1,114 @@
+Sumshade for Linux (prebuilt, x86-64)
+=====================================
+
+Supported target: Ubuntu 24.04 LTS (Noble) on x86-64 (amd64). The executable
+is built there and uses the system Qt 6 libraries. Other distributions and
+releases are not supported, even if the program happens to start.
+
+This archive contains a prebuilt Sumshade executable and a per-user
+installer. Installing needs no root access and no compiler. Do not run the
+installer with sudo.
+
+Runtime packages (Ubuntu 24.04; installing them is the one step that needs
+administrator rights, and needs no development packages):
+
+    sudo apt install libqt6widgets6t64 libqt6network6t64 qt6-qpa-plugins libxcb1
+
+qt6-qpa-plugins provides the X11 (xcb) platform plugin. A Wayland desktop
+can run Sumshade through XWayland with just these packages. For native Wayland
+also install qt6-wayland (optional).
+
+Archive contents (sumshade-vX.Y.Z-linux-x86_64.tar.gz):
+
+    sumshade-vX.Y.Z-linux-x86_64/
+        bin/sumshade                          prebuilt executable
+        share/applications/sumshade.desktop   app-menu entry
+        install.sh, uninstall.sh              per-user installer
+        INSTALL.txt                           this file
+        SHA256SUMS                            checked by install.sh
+
+Verify and install (in the download directory):
+
+    sha256sum --check sumshade-vX.Y.Z-linux-x86_64.tar.gz.sha256
+    tar -xzf sumshade-vX.Y.Z-linux-x86_64.tar.gz
+    cd sumshade-vX.Y.Z-linux-x86_64
+    ./install.sh
+
+This installs, for the current user only:
+
+    ~/.local/bin/sumshade
+    $XDG_DATA_HOME/applications/sumshade.desktop
+        (or ~/.local/share/applications/sumshade.desktop when XDG_DATA_HOME
+         is unset, empty or not an absolute path)
+    $XDG_DATA_HOME/sumshade-installer/{manifest,uninstall.sh}
+        (installer bookkeeping, same data-directory rule)
+
+The installed app-menu entry runs the full path of the installed executable,
+so the menu entry and ~/.local/bin/sumshade work from any directory, without
+the extracted archive or a source checkout. If ~/.local/bin is not on your
+PATH, the installer says so; run ~/.local/bin/sumshade by its full path.
+
+Running ./install.sh again (or the install.sh of a newer archive) updates or
+reinstalls those files. The installer refuses to overwrite files it did not
+install (including symlinks), and changes nothing in that case. Quit Sumshade
+from its tray menu before upgrading; a running copy keeps using the old
+executable until it exits.
+
+Uninstall (any of these; use the same HOME and XDG_DATA_HOME as when
+installing):
+
+    ~/.local/share/sumshade-installer/uninstall.sh       (default)
+    "$XDG_DATA_HOME/sumshade-installer/uninstall.sh"     (custom absolute
+                                                          XDG_DATA_HOME)
+    ./uninstall.sh            (from the extracted archive)
+
+Uninstalling removes only the files listed above, and only if they are
+unchanged since installation. With a different XDG_DATA_HOME than the
+install it refuses and removes nothing. It does not stop a running Sumshade. Session
+data and history in $XDG_STATE_HOME/sumshade (default
+~/.local/state/sumshade) are always kept, through reinstall and uninstall.
+
+Keyboard shortcuts
+------------------
+
+Sumshade does not register a global shortcut itself. Add a custom shortcut in
+your desktop or window-manager settings that runs the full executable path,
+for example /home/you/.local/bin/sumshade (use your own home directory; avoid
+"~" and relying on PATH, which shortcut daemons may not expand or include).
+Examples:
+
+    GNOME (X11 or Wayland): Settings > Keyboard > View and Customize
+        Shortcuts > Custom Shortcuts, Command: /home/you/.local/bin/sumshade
+    KDE Plasma: System Settings > Shortcuts > Add New > Command or Script
+    Xfce (X11): Settings > Keyboard > Application Shortcuts
+    i3 / Sway:  bindsym $mod+c exec /home/you/.local/bin/sumshade
+    Hyprland:   bind = SUPER, C, exec, /home/you/.local/bin/sumshade
+
+On Wayland, only the compositor can define global shortcuts, so use its
+settings or configuration file as above.
+
+Pressing the shortcut again
+---------------------------
+
+A second launch for the same user in the same session does not start another
+calculator or tray icon. It asks the running Sumshade to show its calculator
+(when it is hidden in the tray) and raise it, then exits. Raising is a
+request: the window manager or compositor decides whether the calculator also
+gets keyboard focus. Some, especially on Wayland, show or flag the window
+without focusing it; click it or use the desktop's own window switching in
+that case.
+
+The running instance is found per user, per XDG_RUNTIME_DIR and per display
+(WAYLAND_DISPLAY, or else DISPLAY without the screen number). Launches with a
+different user, runtime directory or display start their own instance. If no
+private runtime or temporary directory is usable, Sumshade warns and starts
+without this check.
+
+If a Sumshade process is still running but stops answering, a new launch
+waits about 5 seconds, prints "sumshade: a running Sumshade did not answer
+..." and exits with status 1 without starting a second calculator. End the
+unresponsive process (for example, with "pkill -x sumshade"), then launch
+again.
+
+Hiding into the tray needs a usable system tray. Without one, Escape exits
+and the next launch starts a new calculator with the saved session restored.

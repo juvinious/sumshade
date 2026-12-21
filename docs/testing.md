@@ -25,6 +25,71 @@ This adds a separate **production-only** `sumshade` build and drives it on priva
 
 This mode also requires `Xvfb`, `xvfb-run`, `xauth`, `xdotool`, `xclip`, `timeout`, `python3`, and Qt's `xcb` plugin. Missing prerequisites fail the check rather than silently skipping it.
 
+## Linux archive checks
+
+These checks exercise the prebuilt release archive without a tag, a release, or changes to your own home directory. Use a **test version** such as `v0.0.0` in place of a real tag; it only sets the archive name and the About text.
+
+```sh
+./scripts/package-linux.sh --version v0.0.0 --build --output-dir DIR   # build the archive and .sha256
+(cd DIR && sha256sum --check --strict sumshade-v0.0.0-linux-x86_64.tar.gz.sha256)
+./scripts/check-install.sh --archive DIR/sumshade-v0.0.0-linux-x86_64.tar.gz
+./scripts/check-installed-desktop.sh --archive DIR/sumshade-v0.0.0-linux-x86_64.tar.gz --require-wm
+```
+
+`./scripts/check-linux-archive.sh --build v0.0.0 [--require-wm]` runs those four steps on one freshly built file in a scratch directory and removes it afterward. `./scripts/check-install.sh --build v0.0.0` builds and runs only the lifecycle check.
+
+- **Building** with `package-linux.sh --build` needs the [build prerequisites](../README.md#build-and-launch), including `pkg-config` and XCB development files so the archive matches a release build.
+- **`check-install.sh --archive`** extracts the archive into a temporary directory and tests its layout and `SHA256SUMS`. It runs install, reinstall, upgrade, refusal, and uninstall cases in temporary homes, including preservation of unrelated files, session, and history. It then starts the installed executable and the desktop entry's `Exec` from `/` on Qt's `offscreen` plugin. It needs Bash, `tar`, `gzip`, `sha256sum`, GNU `timeout`, `find`, `sort`, `cmp`, and Python 3, plus the archive's runtime packages (`qt6-qpa-plugins` provides `offscreen`). `desktop-file-validate` is used when present.
+- **`check-installed-desktop.sh --archive`** installs the same archive into a scratch home, then uses a private, cookie-authenticated Xvfb display with the `stalonetray` XEmbed tray host. It launches the desktop entry with `gtk-launch`, hides the calculator, and runs the absolute installed path as a shortcut would. It checks that the same process reappears with one window, one tray icon, and its pending input. It also runs the installed executable directly. **Phase 1** runs with no window manager. **Phase 2** repeats the cycle under XFWM 4, recording focus without asserting it. Without XFWM it is reported as a limitation, unless `--require-wm` is given, in which case it fails. Native Wayland is not exercised. See [`tests/install/desktop-check-results.md`](../tests/install/desktop-check-results.md) for the script's own notes.
+- **`check-install.sh --fixture`** packages a stand-in script and proves installer behavior only. It is not evidence for the real archive or application.
+
+### Desktop test tools
+
+The tools below are needed only for testing and are **not** runtime requirements. Keep them separate from the runtime packages. On Ubuntu 24.04, install them with `--no-install-recommends`:
+
+| Package | Used for |
+| --- | --- |
+| `python3` | both checks |
+| `xvfb`, `xauth`, `util-linux` (`mcookie`) | private, cookie-authenticated display |
+| `xdotool`, `x11-utils` (`xwininfo`, `xprop`), `xclip`, `libx11-6` (`libX11.so.6`) | input and observation |
+| `libgtk-3-bin` (`gtk-launch`) | launching the installed desktop entry |
+| `stalonetray` (`universe`) | XEmbed tray host; alternatively, `--fetch-tray-host` fetches it with `apt-get download` |
+| `xfwm4`, `xfconf` (`xfconfd`), `dbus-daemon` | the window-manager phase, which `--require-wm` makes mandatory |
+
+`DESKTOP_TEST_TOOLS` in both workflows is exactly this list.
+
+### Archive checks in GitHub Actions
+
+GitHub Actions runs the real-archive checks without a tag. In **Linux CI** (pull requests and pushes to `main`), `linux-archive` builds `sumshade-v0.0.0-linux-x86_64.tar.gz` on Ubuntu 24.04 with `package-linux.sh`, verifies that the output directory holds only the tarball and its `.sha256`, and checks the digest. It then runs `check-install.sh --archive` and keeps the archive as a short-lived workflow artifact.
+
+`linux-archive-runtime` downloads that artifact into a clean `ubuntu:24.04` container, then:
+
+1. Verifies the digest.
+2. Installs only the documented runtime packages (`libqt6widgets6t64 libqt6network6t64 qt6-qpa-plugins libxcb1`).
+3. Fails if a development package is present, or if `ldd` reports a missing library for `sumshade` or for the `xcb` and `offscreen` plugins.
+4. In a separate step, installs the desktop test tools.
+5. As an unprivileged user, runs `check-install.sh --archive` and `check-installed-desktop.sh --archive --require-wm`.
+
+**Both desktop phases are mandatory in CI** (bare X11 and XFWM 4). The draft-release workflow repeats the same jobs, with identical runtime steps, for the tagged version before attaching anything (see [releasing](releasing.md)). Keep the runtime list identical in `packaging/INSTALL.txt`, the README, and both workflows.
+
+### Reproduce the clean runtime check with Docker
+
+On an x86-64 Linux host with Docker, run the two-container Ubuntu 24.04 check from the checkout:
+
+```sh
+bash ./scripts/check-linux-noble.sh
+```
+
+It checks the **committed** snapshot of `HEAD` (`git archive HEAD`); uncommitted edits and earlier build outputs are ignored. It prints the source commit, each container's OS and architecture, the image ID, and the tarball's SHA-256 digest, then:
+
+1. In a disposable `ubuntu:24.04` build container, installs the build packages from the `linux-archive` job, runs `scripts/package-linux.sh --version v0.0.0 --build`, requires exactly the tarball and its `.sha256`, verifies the digest, and runs `check-install.sh --archive`.
+2. In a separate fresh `ubuntu:24.04` container, verifies the same tarball, sidecar, and digest, and installs only the runtime packages from `packaging/INSTALL.txt`. The script fails if that list differs from `RUNTIME_PACKAGES` in either workflow.
+3. Fails if a development package is present, or if `ldd` fails or reports a missing library for `sumshade` or for the `xcb` and `offscreen` plugins.
+4. Separately installs the desktop test tools (`DESKTOP_TEST_TOOLS` from the workflows).
+5. As an unprivileged user, working outside the extracted source tree, runs `check-install.sh --archive` and `check-installed-desktop.sh --archive --require-wm`. Both the bare X11 and the XFWM 4 phases must pass.
+
+Prerequisites: Bash, Git, `sha256sum`, a Docker daemon your user can reach, and network access from the containers to the Ubuntu archive for `apt-get`. The image `ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09` (the workflow's pinned image) must already be present; the script does not pull it. To provide it, run `docker pull` with that reference, or set `SUMSHADE_NOBLE_IMAGE` to another local Ubuntu 24.04 amd64 image. A missing prerequisite or any failed step exits nonzero with the reason. The script uses a scratch directory under `${TMPDIR:-/tmp}`, never your home directory or the repository, and removes that directory and both containers on exit. It does not tag, push, or publish anything. Passing locally does not prove that GitHub Actions ran.
+
 ## Nested XFCE StatusNotifier coverage
 
 The [recorded nested XFCE runs](desktop-test-results.md#tray-verification) used an XFCE panel's StatusNotifier tray on private Xvfb/XFWM sessions. They were separate production-binary checks with a real panel, not part of the offscreen tests, the XEmbed check below, or the panel-free nested desktop checks.
