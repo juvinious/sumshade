@@ -74,38 +74,21 @@ GitHub Actions runs the real-archive checks without a tag. In **Linux CI** (pull
 
 ### Reproduce the clean runtime check with Docker
 
-On any x86-64 Linux host with Docker, build the archive in one `ubuntu:24.04` container and check it in a fresh one. The checkout is mounted read-only and copied inside. The second container repeats the workflow's runtime steps in order:
+On an x86-64 Linux host with Docker, run the two-container Ubuntu 24.04 check from the checkout:
 
 ```sh
-dist=$(mktemp -d)
-docker run --rm -v "$PWD:/src:ro" -v "$dist:/out" ubuntu:24.04 bash -euc '
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake pkg-config qt6-base-dev libqt6widgets6t64 qt6-qpa-plugins libxcb1-dev \
-    desktop-file-utils python3
-  cp -a /src /tmp/src
-  /tmp/src/scripts/package-linux.sh --version v0.0.0 --build --output-dir /tmp/dist
-  /tmp/src/scripts/check-install.sh --archive /tmp/dist/sumshade-v0.0.0-linux-x86_64.tar.gz
-  cp /tmp/dist/* /out/ && chown -R "$(stat -c %u:%g /out)" /out'
-docker run --rm -v "$PWD:/src:ro" -v "$dist:/dist:ro" ubuntu:24.04 bash -euc '
-  export DEBIAN_FRONTEND=noninteractive
-  a=sumshade-v0.0.0-linux-x86_64.tar.gz
-  cd /dist && sha256sum --check --strict "$a.sha256" && cd /
-  apt-get update && apt-get install -y --no-install-recommends \
-    libqt6widgets6t64 libqt6network6t64 qt6-qpa-plugins libxcb1
-  if dpkg-query -W -f "\${Package}\n" | grep -E -- "-dev\$|^build-essential\$|^cmake\$|^g\+\+"; then exit 1; fi
-  x=$(mktemp -d) && tar -xzf "/dist/$a" -C "$x"
-  for f in "$x/${a%.tar.gz}/bin/sumshade" /usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libq{xcb,offscreen}.so; do
-    ldd "$f" | { ! grep "not found"; }
-  done
-  apt-get install -y --no-install-recommends python3 xvfb xauth util-linux xdotool x11-utils xclip \
-    libgtk-3-bin libx11-6 stalonetray xfwm4 xfconf dbus-daemon
-  useradd -m tester && cp -a /src /dist /home/tester/ && chown -R tester: /home/tester
-  cd /home/tester/src
-  runuser -u tester -- env HOME=/home/tester TMPDIR=/tmp ./scripts/check-install.sh --archive "/home/tester/dist/$a"
-  runuser -u tester -- env HOME=/home/tester TMPDIR=/tmp \
-    ./scripts/check-installed-desktop.sh --archive "/home/tester/dist/$a" --require-wm'
+bash ./scripts/check-linux-noble.sh
 ```
+
+It checks the **committed** snapshot of `HEAD` (`git archive HEAD`); uncommitted edits and earlier build outputs are ignored. It prints the source commit, each container's OS and architecture, the image ID, and the tarball's SHA-256 digest, then:
+
+1. In a disposable `ubuntu:24.04` build container, installs the build packages from the `linux-archive` job, runs `scripts/package-linux.sh --version v0.0.0 --build`, requires exactly the tarball and its `.sha256`, verifies the digest, and runs `check-install.sh --archive`.
+2. In a separate fresh `ubuntu:24.04` container, verifies the same tarball, sidecar, and digest, and installs only the runtime packages from `packaging/INSTALL.txt`. The script fails if that list differs from `RUNTIME_PACKAGES` in either workflow.
+3. Fails if a development package is present, or if `ldd` fails or reports a missing library for `sumshade` or for the `xcb` and `offscreen` plugins.
+4. Separately installs the desktop test tools (`DESKTOP_TEST_TOOLS` from the workflows).
+5. As an unprivileged user, working outside the extracted source tree, runs `check-install.sh --archive` and `check-installed-desktop.sh --archive --require-wm`. Both the bare X11 and the XFWM 4 phases must pass.
+
+Prerequisites: Bash, Git, `sha256sum`, a Docker daemon your user can reach, and network access from the containers to the Ubuntu archive for `apt-get`. The image `ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09` (the workflow's pinned image) must already be present; the script does not pull it. To provide it, run `docker pull` with that reference, or set `SUMSHADE_NOBLE_IMAGE` to another local Ubuntu 24.04 amd64 image. A missing prerequisite or any failed step exits nonzero with the reason. The script uses a scratch directory under `${TMPDIR:-/tmp}`, never your home directory or the repository, and removes that directory and both containers on exit. It does not tag, push, or publish anything. Passing locally does not prove that GitHub Actions ran.
 
 ## Nested XFCE StatusNotifier coverage
 
