@@ -12,6 +12,9 @@
 #       staged fixture prefix (marked FIXTURE-NOT-FOR-RELEASE). This proves
 #       installer behavior only, not the real archive or application.
 #
+# For the real desktop-entry launcher, tray and shortcut check of an existing
+# archive on a private X server, see scripts/check-installed-desktop.sh.
+#
 # All work happens in a temporary directory outside the checkout; nothing in
 # the caller's HOME or data directories is touched.
 set -euo pipefail
