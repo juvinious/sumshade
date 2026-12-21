@@ -9,7 +9,11 @@ cd -- "$root" || fail "cannot enter the checkout: $root"
 [[ -x ./scripts/check-tray.sh ]] || fail 'cannot execute scripts/check-tray.sh in this checkout.'
 
 # Leave help and argument validation to the check, without touching APT.
-if (( $# > 0 )) || type -P stalonetray >/dev/null; then
+case "$#:${1-}" in
+    0:|2:--app) ;;
+    *) exec ./scripts/check-tray.sh "$@" ;;
+esac
+if type -P stalonetray >/dev/null; then
     exec ./scripts/check-tray.sh "$@"
 fi
 
@@ -52,4 +56,4 @@ fi
 
 printf 'Running ./scripts/check-tray.sh with checkout-local stalonetray %s\n' "$version"
 # Keep the package tree in place until the foreground check has exited.
-PATH="$bin:$PATH" ./scripts/check-tray.sh
+PATH="$bin:$PATH" ./scripts/check-tray.sh "$@"

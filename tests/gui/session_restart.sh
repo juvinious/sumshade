@@ -146,3 +146,78 @@ start_app "$state_home"
 expect_display 0
 close_with_escape
 printf 'Session restart: failed writes did not stop calculation or persist it across relaunch.\n'
+
+# Single-instance launch without a tray host: a repeat command (same user,
+# runtime directory and display) shows the running calculator and exits.
+state_home="$scratch/single-instance"
+launch_env() {
+    HOME="$scratch/home" XDG_STATE_HOME="$state_home" QT_QPA_PLATFORM=xcb QT_SCALE_FACTOR=1 "$@"
+}
+visible_windows() {
+    xdotool search --all --onlyvisible --name '^Sumshade$' 2>/dev/null || true
+}
+expect_only_window() {
+    local windows
+    windows=$(visible_windows)
+    [[ "$windows" == "$window" ]] || fail "expected only window $window, found: ${windows//$'\n'/ }"
+    [[ "$(xdotool getwindowpid "$window")" == "$app_pid" ]] || fail 'the visible window belongs to another process'
+    kill -0 "$app_pid" 2>/dev/null || fail 'the running calculator exited'
+}
+repeat_launch() {
+    local status=0
+    launch_env timeout 10s "$app" > "$scratch/repeat.log" 2>&1 || status=$?
+    (( status == 0 )) || { cat "$scratch/repeat.log" >&2; fail "repeat launch exited with $status"; }
+}
+
+start_app "$state_home"
+press 4 plus 4
+expect_display '4+4'
+repeat_launch
+expect_only_window
+expect_display '4+4'
+press 1 Return
+expect_display 45
+printf 'Session restart: a repeat launch exited 0 and kept the one visible calculator and its input.\n'
+
+# A killed instance leaves a stale socket and lock; neither may block a new
+# primary, which must then answer repeat launches itself.
+kill -KILL "$app_pid"
+wait "$app_pid" 2>/dev/null || true
+app_pid=''
+start_app "$state_home"
+expect_display 45
+repeat_launch
+expect_only_window
+close_with_escape
+[[ -z "$(visible_windows)" ]] || fail 'a window remained after Escape'
+printf 'Session restart: stale endpoint after SIGKILL was replaced and normal Escape quit released it.\n'
+
+# Two launches at once: exactly one calculator survives.
+launch_env exec "$app" > "$scratch/race-a.log" 2>&1 &
+race_a=$!
+launch_env exec "$app" > "$scratch/race-b.log" 2>&1 &
+race_b=$!
+for ((i = 0; i < 100; ++i)); do
+    a_alive=false b_alive=false
+    kill -0 "$race_a" 2>/dev/null && a_alive=true
+    kill -0 "$race_b" 2>/dev/null && b_alive=true
+    if [[ $a_alive != "$b_alive" ]]; then break; fi
+    "$a_alive" || fail 'both racing launches exited'
+    sleep 0.1
+done
+if "$a_alive"; then app_pid=$race_a loser=$race_b; else app_pid=$race_b loser=$race_a; fi
+[[ $a_alive != "$b_alive" ]] || fail 'two racing launches both kept running'
+wait "$loser" || fail 'the racing repeat launch did not exit cleanly'
+for ((i = 0; i < 50; ++i)); do
+    window=$(xdotool search --all --onlyvisible --pid "$app_pid" --name '^Sumshade$' 2>/dev/null) && break
+    sleep 0.1
+done
+[[ "$window" =~ ^[0-9]+$ ]] || fail 'the surviving launch shows no calculator'
+geometry=$(xdotool getwindowgeometry --shell "$window")
+width=$(sed -n 's/^WIDTH=//p' <<< "$geometry")
+height=$(sed -n 's/^HEIGHT=//p' <<< "$geometry")
+xdotool windowfocus --sync "$window"
+expect_only_window
+expect_display 45
+close_with_escape
+printf 'Session restart: simultaneous launches left one calculator with the restored session.\n'
