@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Sumshade
+GenericName=Calculator
+Comment=Compact desktop calculator with a tray icon
+Exec=sumshade
+Icon=accessories-calculator
+Terminal=false
+Categories=Utility;Calculator;
+Keywords=calculator;calc;math;
+StartupNotify=false
+StartupWMClass=sumshade
