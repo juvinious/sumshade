@@ -123,16 +123,18 @@ note "desktop test tools: $desktop_tools"
 # shellcheck disable=SC2016 # Expanded inside the container.
 build_script='
 set -euo pipefail
-. /etc/os-release
-printf "build container: %s (%s), uname -m %s, dpkg arch %s\n" "$PRETTY_NAME" "$VERSION_CODENAME" "$(uname -m)" "$(dpkg --print-architecture)"
-[[ $VERSION_CODENAME == noble && $(uname -m) == x86_64 ]] || { echo "build container is not Ubuntu 24.04 x86-64" >&2; exit 1; }
+(
+    . /etc/os-release
+    printf "build container: %s (%s), uname -m %s, dpkg arch %s\n" "$PRETTY_NAME" "$VERSION_CODENAME" "$(uname -m)" "$(dpkg --print-architecture)"
+    [[ $ID == ubuntu && $VERSION_ID == 24.04 && $VERSION_CODENAME == noble && $(uname -m) == x86_64 ]]
+) || { echo "build container is not Ubuntu 24.04 x86-64" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 # shellcheck disable=SC2086
 apt-get install -y -q --no-install-recommends $BUILD_PACKAGES
 mkdir /tmp/work && tar -xf /in/src.tar -C /tmp/work
 src=/tmp/work/src
-archive=$(SOURCE_DATE_EPOCH=$COMMIT_TIME "$src/scripts/package-linux.sh" --version "$VERSION" --build --output-dir /tmp/dist | tail -n 1)
+archive=$(SOURCE_DATE_EPOCH=$COMMIT_TIME "$src/scripts/package-linux.sh" --version "$ARCHIVE_VERSION" --build --output-dir /tmp/dist | tail -n 1)
 [[ $archive == "/tmp/dist/$NAME" ]] || { echo "unexpected archive path: $archive" >&2; exit 1; }
 cd /tmp/dist
 [[ "$(ls -A | tr "\n" " ")" == "$NAME $NAME.sha256 " ]] || { ls -la; echo "output must hold only the tarball and its sidecar" >&2; exit 1; }
@@ -147,7 +149,7 @@ chown "$HOST_IDS" "/out/$NAME" "/out/$NAME.sha256"
 note '== build container =='
 docker run --rm --name "$build_name" --platform linux/amd64 --pull never \
     -v "$scratch/in:/in:ro" -v "$scratch/dist:/out" \
-    -e "BUILD_PACKAGES=$build_packages" -e "COMMIT_TIME=$commit_time" -e "VERSION=$version" \
+    -e "BUILD_PACKAGES=$build_packages" -e "COMMIT_TIME=$commit_time" -e "ARCHIVE_VERSION=$version" \
     -e "NAME=$name" -e "HOST_IDS=$(id -u):$(id -g)" \
     "$image" bash -c "$build_script" || fail 'the build container failed (see output above).'
 
@@ -163,9 +165,11 @@ note "tarball: $name sha256 $digest"
 # shellcheck disable=SC2016 # Expanded inside the container.
 runtime_script='
 set -euo pipefail
-. /etc/os-release
-printf "runtime container: %s (%s), uname -m %s, dpkg arch %s\n" "$PRETTY_NAME" "$VERSION_CODENAME" "$(uname -m)" "$(dpkg --print-architecture)"
-[[ $VERSION_CODENAME == noble && $(uname -m) == x86_64 ]] || { echo "runtime container is not Ubuntu 24.04 x86-64" >&2; exit 1; }
+(
+    . /etc/os-release
+    printf "runtime container: %s (%s), uname -m %s, dpkg arch %s\n" "$PRETTY_NAME" "$VERSION_CODENAME" "$(uname -m)" "$(dpkg --print-architecture)"
+    [[ $ID == ubuntu && $VERSION_ID == 24.04 && $VERSION_CODENAME == noble && $(uname -m) == x86_64 ]]
+) || { echo "runtime container is not Ubuntu 24.04 x86-64" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 (cd /dist && sha256sum --check --strict -- "$NAME.sha256")
 [[ "$(sha256sum -- "/dist/$NAME" | cut -d" " -f1)" == "$DIGEST" ]] || { echo "tarball digest differs from the built one" >&2; exit 1; }
