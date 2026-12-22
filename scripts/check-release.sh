@@ -11,7 +11,8 @@ fail() {
 command -v python3 >/dev/null || fail 'python3 is required to run the extractor tests.'
 python3 -B -m unittest discover -s tests/release -v
 
-workflows=("$PWD/.github/workflows/ci.yml" "$PWD/.github/workflows/release.yml")
+repo=$PWD
+workflows=("$repo/.github/workflows/ci.yml" "$repo/.github/workflows/release.yml")
 if command -v actionlint >/dev/null; then
     exec actionlint "${workflows[@]}"
 fi
@@ -55,6 +56,6 @@ trap 'exit 143' TERM
     tar -xOzf "$archive" -- actionlint > actionlint || fail "Could not extract actionlint from $archive."
     chmod u+x actionlint || fail 'Could not make the temporary actionlint executable.'
     printf 'check-release.sh: running verified actionlint v%s on %s and %s\n' \
-        "$version" "${workflows[@]}" >&2
+        "$version" "${workflows[@]#"$repo/"}" >&2
     ./actionlint "${workflows[@]}"
 )

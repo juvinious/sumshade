@@ -87,6 +87,12 @@ jobs:
           [[ "$(ls -A)" == "$ARCHIVE"$'\n'"$ARCHIVE.sha256" ]] || { ls -la; exit 1; }
           [[ "$(awk '{print $2}' "$ARCHIVE.sha256")" == "$ARCHIVE" ]]
           sha256sum --check --strict -- "$ARCHIVE.sha256"
+      - name: Privacy-scan the tracked tree and the archive (redacted output)
+        env:
+          ARCHIVE: ${{ steps.package.outputs.name }}
+          # The build checkout path must not appear in the payload.
+          SUMSHADE_PRIVACY_FORBID: ${{ github.workspace }}
+        run: ./scripts/check-privacy.sh --archive "$RUNNER_TEMP/dist/$ARCHIVE"
       - name: Exercise the installer lifecycle on the archive
         env:
           ARCHIVE: ${{ steps.package.outputs.name }}
