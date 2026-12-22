@@ -2,33 +2,226 @@
 
 Every leak value below is invented for the test. Credential-shaped values are
 assembled at run time so that no token-shaped string is tracked.
+
+The tests do not depend on the ambient login, home directory, host name, Git
+configuration or an inherited SUMSHADE_PRIVACY_FORBID:
+
+* every child process gets an environment built from scratch (synthetic login
+  and home, no user/system Git configuration, no inherited GIT_* variables and
+  no forbidden values unless a test supplies them);
+* tests of matching and redaction use --no-derive with explicit synthetic
+  identities;
+* tests of identity derivation itself run the scanner module in process with
+  controlled inputs (the host name and Git identity lookups are mocked inside
+  this module only);
+* the scanner and wrapper always derive the host name and FQDN when
+  derivation is enabled, so every child process runs with a private test-only
+  harness: a sitecustomize module written at run time to this suite's
+  temporary directory and put on the child's PYTHONPATH. It replaces only
+  socket.gethostname and socket.getfqdn with values supplied by the test
+  (and fails if none are supplied); the real scanner file and wrapper run
+  unchanged, so scan output, matching and redaction are the real ones. Normal
+  wrapper and release invocations never see the harness;
+* wrapper tests run the real wrapper and scanner from a synthetic repository
+  whose tracked tree is controlled.
 """
 
+import contextlib
 import gzip
+import importlib.util
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCANNER = ROOT / "scripts" / "privacy_scan.py"
+WRAPPER = ROOT / "scripts" / "check-privacy.sh"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 # Synthetic identity values used by fixtures (not real accounts or hosts).
 SYNTHETIC_VALUES = ["fixtureperson", "fixturehost", "fixture-leaker", "leak-fixture.net",
                     "buildbox.lan", "192.168.77.10", "fixture-owner", "10.20.30.40"]
 
+# Controlled identities for child processes and derivation tests, assembled at
+# run time. "runner" is the GitHub-hosted runner login (a placeholder account).
+SYNTH_LOGIN = "-".join(("synthetic", "login", "q7k"))
+SYNTH_HOST = "-".join(("synthetic", "host", "q7k"))
+SYNTH_FQDN = SYNTH_HOST + "." + "example.invalid"
+SYNTH_GIT_NAME = " ".join(("Synthetic", "Committer", "Q7k"))
+SYNTH_GIT_EMAIL = "synthetic.committer.q7k" + "@" + "example.invalid"
+LOGIN_SCENARIOS = (SYNTH_LOGIN, "runner")
+FORBID_VAR = "SUMSHADE_PRIVACY_FORBID"
+HARNESS_HOST_VAR = "SUMSHADE_SELFTEST_HOSTNAME"
+HARNESS_FQDN_VAR = "SUMSHADE_SELFTEST_FQDN"
 
-def run(*args, env=None):
-    full_env = dict(os.environ)
-    full_env.pop("SUMSHADE_PRIVACY_FORBID", None)
-    full_env.update(env or {})
+# Test-only child harness (never tracked as a module, never used outside this
+# suite): controlled host name and FQDN for the real scanner process.
+HARNESS_SOURCE = '''\
+"""sumshade privacy self-test harness: controlled host name lookups only."""
+import os
+import socket
+
+
+def _value(var):
+    value = os.environ.get(var)
+    if value is None:
+        raise RuntimeError("privacy self-test harness: " + var + " is not set")
+    return value
+
+
+def gethostname():
+    return _value("%s")
+
+
+def getfqdn(name=""):
+    if name:
+        raise RuntimeError("privacy self-test harness: getfqdn(name) is not supported")
+    return _value("%s")
+
+
+gethostname.sumshade_selftest_harness = True
+getfqdn.sumshade_selftest_harness = True
+socket.gethostname = gethostname
+socket.getfqdn = getfqdn
+''' % (HARNESS_HOST_VAR, HARNESS_FQDN_VAR)
+
+_STATE = {}
+
+
+def setUpModule():
+    _STATE["tmp"] = tempfile.TemporaryDirectory()
+    home = Path(_STATE["tmp"].name, "-".join(("synthetic", "home", "q7k")))
+    home.mkdir()
+    _STATE["home"] = str(home)
+    harness = Path(_STATE["tmp"].name, "harness")
+    harness.mkdir()
+    (harness / "sitecustomize.py").write_text(HARNESS_SOURCE)
+    _STATE["harness"] = str(harness)
+
+
+def tearDownModule():
+    _STATE.pop("tmp").cleanup()
+
+
+def synthetic_env(login=SYNTH_LOGIN, extra=None, host=SYNTH_HOST, fqdn=SYNTH_FQDN):
+    """A child environment built from scratch; nothing identifying is inherited.
+
+    Python children load the host-name harness, so the scanner sees `host`
+    and `fqdn` instead of the ambient values.
+    """
+    env = {
+        "PYTHONPATH": _STATE["harness"],
+        HARNESS_HOST_VAR: host, HARNESS_FQDN_VAR: fqdn,
+        "PATH": os.environ.get("PATH") or os.defpath,
+        "HOME": _STATE["home"],
+        "LOGNAME": login, "USER": login, "LNAME": login, "USERNAME": login,
+        "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+        "TMPDIR": tempfile.gettempdir(),
+        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    env.update(extra or {})
+    return env
+
+
+def run(*args, env=None, login=SYNTH_LOGIN, host=SYNTH_HOST, fqdn=SYNTH_FQDN):
     proc = subprocess.run([sys.executable, "-B", str(SCANNER), *args], capture_output=True,
-                          text=True, env=full_env, check=False)
+                          text=True, env=synthetic_env(login, env, host, fqdn), check=False)
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def load_scanner_module():
+    """Import the real scanner in process (for derivation tests with mocks)."""
+    name = "sumshade_privacy_scan_under_test"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, SCANNER)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses resolve their module by name
+    saved = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    finally:
+        sys.dont_write_bytecode = saved
+    return module
+
+
+@contextlib.contextmanager
+def controlled_derivation(module, login=SYNTH_LOGIN, host=SYNTH_HOST, fqdn=SYNTH_FQDN,
+                          git_name=SYNTH_GIT_NAME, git_email=SYNTH_GIT_EMAIL, forbid=None):
+    """Controlled inputs for every identity source of derive_identities.
+
+    Login and home come from the (replaced) process environment; host name,
+    FQDN and the Git user.name/user.email lookups are mocked.
+    """
+    git_values = {"user.name": git_name, "user.email": git_email}
+
+    def fake_git(repo, *args):
+        if args[:1] == ("config",) and len(args) == 2:
+            return git_values.get(args[1], "")
+        return ""
+
+    extra = {FORBID_VAR: forbid} if forbid is not None else {}
+    with mock.patch.dict(os.environ, synthetic_env(login, extra), clear=True), \
+            mock.patch.object(module.socket, "gethostname", return_value=host), \
+            mock.patch.object(module.socket, "getfqdn", return_value=fqdn), \
+            mock.patch.object(module, "_git", side_effect=fake_git):
+        yield
+
+
+def run_in_process(module, *args):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = module.main(list(args))
+    return code, out.getvalue() + err.getvalue()
+
+
+def git_env(extra=None):
+    e = synthetic_env(extra={"GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.com",
+                             "GIT_COMMITTER_NAME": "Fixture",
+                             "GIT_COMMITTER_EMAIL": "fixture@example.com"})
+    e.update(extra or {})
+    return e
+
+
+def git(repo, *args, env=None):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                          text=True, env=git_env(env)).stdout
+
+
+def make_wrapper_checkout(repo, tracked=None):
+    """A synthetic repository holding the real wrapper and scanner (untracked).
+
+    The tracked tree is only `tracked` (name -> bytes), or empty.
+    """
+    repo.mkdir(parents=True, exist_ok=True)
+    git(repo, "init", "-q")
+    for name, data in (tracked or {}).items():
+        (repo / name).write_bytes(data)
+    if tracked:
+        git(repo, "add", "--", *tracked)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "synthetic")
+    (repo / "scripts").mkdir()
+    for src in (SCANNER, WRAPPER):
+        shutil.copyfile(src, repo / "scripts" / src.name)
+    return repo
+
+
+def run_wrapper(checkout, *args, env=None, login=SYNTH_LOGIN, host=SYNTH_HOST, fqdn=SYNTH_FQDN):
+    proc = subprocess.run(["bash", str(checkout / "scripts" / WRAPPER.name), "--skip-self-tests", *args],
+                          capture_output=True, text=True, env=synthetic_env(login, env, host, fqdn),
+                          check=False)
     return proc.returncode, proc.stdout + proc.stderr
 
 
@@ -51,11 +244,16 @@ class Base(unittest.TestCase):
 
 class FixtureTests(Base):
     def test_negative_fixtures_pass(self):
-        # Also with identity derivation from this machine enabled.
-        for extra in (["--no-derive"], []):
-            code, out = run(*extra, "--path", str(FIXTURES / "negative"))
-            self.assertEqual(code, 0, out)
-            self.assertIn("PASS", out)
+        # Explicit synthetic identities stand in for the derived ones, under
+        # the synthetic and the hosted-runner login.
+        ident = ["--identity", SYNTH_HOST, "--identity", SYNTH_FQDN, "--identity", SYNTH_GIT_NAME,
+                 "--identity", SYNTH_GIT_EMAIL, "--identity", _STATE["home"]]
+        for login in LOGIN_SCENARIOS:
+            with self.subTest(login=login):
+                code, out = run("--no-derive", "--identity", login, *ident,
+                                "--path", str(FIXTURES / "negative"), login=login)
+                self.assertEqual(code, 0, out)
+                self.assertIn("PASS", out)
 
     def test_each_positive_fixture_is_detected(self):
         expected = {
@@ -101,18 +299,58 @@ class FixtureTests(Base):
         self.assertRedacted(out)
 
     def test_login_name_is_derived_from_environment(self):
+        # Real scanner process; the login comes only from the supplied environment.
         path = str(FIXTURES / "positive" / "identity.txt")
-        code, out = run("--path", path, env={"LOGNAME": "fixtureperson", "USER": "fixtureperson"})
+        code, out = run("--path", path, login="fixtureperson")
         self.assertEqual(code, 1, out)
         self.assertIn("local_identity", categories(out))
         self.assertRedacted(out)
+
+    def test_host_name_is_derived_from_harness_in_child_scanner(self):
+        # Real scanner process with derivation: the host name and FQDN come
+        # only from the test harness, so a fixture value is found only when
+        # the harness supplies it.
+        path = str(FIXTURES / "positive" / "identity.txt")
+        code, out = run("--path", path)
+        self.assertEqual(code, 0, out)
+        for host, fqdn in (("fixturehost", SYNTH_FQDN),
+                           ("fixturehost.example.invalid", "fixturehost.example.invalid"),
+                           (SYNTH_HOST, "fixturehost")):  # FQDN lookup only
+            with self.subTest(host=host, fqdn=fqdn):
+                code, out = run("--path", path, host=host, fqdn=fqdn)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(categories(out), {"local_identity": 1}, out)
+                self.assertRedacted(out)
 
     def test_generic_identities_are_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp, "doc.md")
             p.write_text("The GitHub runner as root builds with the tester account.\n")
-            code, out = run("--path", str(p), env={"LOGNAME": "runner", "USER": "runner"})
+            code, out = run("--no-derive", "--identity", "runner", "--identity", "root",
+                            "--identity", "tester", "--path", str(p),
+                            env={FORBID_VAR: "runner\nlocalhost"}, login="runner")
             self.assertEqual(code, 0, out)
+
+    def test_inherited_identity_and_forbidden_values_are_not_passed_on(self):
+        inherited_forbid = "/srv/" + "-".join(("inherited", "forbid", "q7k"))
+        inherited_login = "-".join(("inherited", "login", "q7k"))
+        hostile = {FORBID_VAR: inherited_forbid, "LOGNAME": inherited_login,
+                   "USER": inherited_login, "HOME": "/srv/" + inherited_login,
+                   "GIT_DIR": "/srv/" + inherited_login, "GIT_CONFIG_GLOBAL": "/srv/" + inherited_login}
+        with mock.patch.dict(os.environ, hostile):
+            env = synthetic_env()
+            for key, value in hostile.items():
+                self.assertNotEqual(env.get(key), value, key)
+            self.assertNotIn(FORBID_VAR, env)
+            with tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp, "notes.txt")
+                p.write_text(f"seen {inherited_forbid}/src\n")
+                code, out = run("--no-derive", "--path", str(p))
+                self.assertEqual(code, 0, out)
+                # The same value supplied explicitly is still detected.
+                code, out = run("--no-derive", "--path", str(p), env={FORBID_VAR: inherited_forbid})
+                self.assertEqual(categories(out), {"local_identity": 1}, out)
+                self.assertRedacted(out, inherited_forbid)
 
     def test_forbid_environment_variable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -144,6 +382,104 @@ class FixtureTests(Base):
         self.assertEqual(code, 1, out)
         self.assertIn("<redacted path #1>:name: local_identity", out)
         self.assertRedacted(out)
+
+
+class HarnessTests(Base):
+    """The child harness replaces the ambient host lookups, and only those."""
+
+    PROBE = ("import socket, sys; "
+             "print(socket.gethostname()); print(socket.getfqdn()); "
+             "print(getattr(socket.gethostname, 'sumshade_selftest_harness', False)); "
+             "print(getattr(socket.getfqdn, 'sumshade_selftest_harness', False))")
+
+    def probe(self, python, **kwargs):
+        return subprocess.run([python, "-B", "-c", self.PROBE], capture_output=True, text=True,
+                              env=synthetic_env(**kwargs), check=False)
+
+    def test_scanner_and_wrapper_interpreters_use_controlled_host(self):
+        # sys.executable runs the scanner directly; the wrapper runs the
+        # python3 found on the child PATH.
+        pythons = [sys.executable]
+        path_python = shutil.which("python3", path=synthetic_env()["PATH"])
+        if path_python:
+            pythons.append(path_python)
+        collision = "".join(("check", "out"))
+        for python in pythons:
+            for host, fqdn in ((SYNTH_HOST, SYNTH_FQDN), (collision, collision + ".example.invalid")):
+                with self.subTest(python=Path(python).name, host=host):
+                    proc = self.probe(python, host=host, fqdn=fqdn)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(proc.stdout.splitlines(), [host, fqdn, "True", "True"])
+
+    def test_harness_fails_closed_without_values(self):
+        env = synthetic_env()
+        del env[HARNESS_HOST_VAR]
+        del env[HARNESS_FQDN_VAR]
+        proc = subprocess.run([sys.executable, "-B", str(SCANNER), "--path", str(FIXTURES / "negative")],
+                              capture_output=True, text=True, env=env, check=False)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn(HARNESS_HOST_VAR, proc.stderr)
+        # --no-derive never consults the host name, harness values or not.
+        proc = subprocess.run([sys.executable, "-B", str(SCANNER), "--no-derive", "--path",
+                               str(FIXTURES / "negative")],
+                              capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_harness_is_not_inherited_from_the_test_process(self):
+        # The harness is only in child environments built by this module.
+        self.assertNotIn(_STATE["harness"], os.environ.get("PYTHONPATH", ""))
+        self.assertFalse(getattr(__import__("socket").gethostname, "sumshade_selftest_harness", False))
+
+
+class DerivationTests(Base):
+    """Identity derivation in process, with every source controlled."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_scanner_module()
+
+    def test_derived_values_come_only_from_controlled_sources(self):
+        with controlled_derivation(self.mod):
+            values = self.mod.derive_identities(ROOT, [], True)
+        self.assertEqual(values, [SYNTH_LOGIN, SYNTH_HOST, SYNTH_FQDN, _STATE["home"],
+                                  SYNTH_GIT_NAME, SYNTH_GIT_EMAIL])
+        with controlled_derivation(self.mod, host=SYNTH_FQDN, fqdn=SYNTH_FQDN):
+            values = self.mod.derive_identities(None, [], True)
+        self.assertEqual(values, [SYNTH_LOGIN, SYNTH_FQDN, SYNTH_HOST, _STATE["home"]])
+
+    def test_no_derive_and_forbidden_values(self):
+        forbid = "/srv/" + "-".join(("synthetic", "forbid", "q7k"))
+        with controlled_derivation(self.mod):
+            self.assertEqual(self.mod.derive_identities(ROOT, [], False), [])
+        with controlled_derivation(self.mod, forbid=f"{forbid}\n\n  {forbid}-b  \n"):
+            self.assertEqual(self.mod.derive_identities(ROOT, ["fixtureperson"], False),
+                             ["fixtureperson", forbid, forbid + "-b"])
+
+    def test_runner_scenario_is_generic(self):
+        with controlled_derivation(self.mod, login="runner", host="localhost",
+                                   fqdn="localhost.localdomain", git_name="", git_email=""):
+            self.assertEqual(self.mod.derive_identities(ROOT, [], True), [_STATE["home"]])
+
+    def test_derived_identity_matches_and_is_redacted(self):
+        path = str(FIXTURES / "positive" / "identity.txt")
+        for kwargs in ({"login": "fixtureperson"}, {"host": "fixturehost"},
+                       {"fqdn": "fixturehost.example.invalid", "host": "fixturehost.example.invalid"},
+                       {"git_name": "fixtureperson"}):
+            with self.subTest(**kwargs), controlled_derivation(self.mod, **kwargs):
+                code, out = run_in_process(self.mod, "--path", path)
+            self.assertEqual(code, 1, out)
+            self.assertEqual(categories(out), {"local_identity": 1}, out)
+            self.assertRedacted(out)
+
+    def test_portable_examples_and_tree_pass_with_derivation(self):
+        # Portable examples and this tracked tree must pass with derivation
+        # enabled for the synthetic and the hosted-runner login.
+        for login in LOGIN_SCENARIOS:
+            with self.subTest(login=login), controlled_derivation(self.mod, login=login):
+                code, out = run_in_process(self.mod, "--path", str(FIXTURES / "negative"))
+                self.assertEqual(code, 0, out)
+                code, out = run_in_process(self.mod, "--tracked", str(ROOT))
+                self.assertEqual(code, 0, out)
 
 
 def make_archive(path, members, *, uname="", gzip_name=False):
@@ -222,23 +558,27 @@ class ArchiveTests(Base):
                 self.assertRedacted(out)
 
     def test_wrapper_redacts_archive_paths_and_revisions(self):
-        wrapper = ROOT / "scripts" / "check-privacy.sh"
-        env = dict(os.environ, SUMSHADE_PRIVACY_FORBID="")
+        # The real wrapper derives identities (including the ambient host
+        # name), so it runs from a synthetic checkout with an empty tracked
+        # tree and scans a minimal archive.
         with tempfile.TemporaryDirectory() as tmp:
+            checkout = make_wrapper_checkout(Path(tmp, "checkout"))
             d = Path(tmp, "fixtureperson-dir")
             d.mkdir()
             a = d / "fixturehost-sumshade.tar.gz"
-            make_archive(a, self.clean_members())
+            make_archive(a, {"a": b"x\n"})
+            leaky = d / "fixturehost-leaky.tar.gz"
+            make_archive(leaky, {"a": b"x\n", "b": b"Built in /home/fixture-leaker/src\n"})
             missing = d / "fixturehost-missing.tar.gz"
-            for args, code in ((["--archive", str(a)], 0),
-                               (["--archive", str(missing)], 1),
-                               (["--history", "fixtureperson-no-such-rev"], 1)):
-                with self.subTest(args=args[0], code=code):
-                    proc = subprocess.run(["bash", str(wrapper), "--skip-self-tests", *args],
-                                          capture_output=True, text=True, env=env, check=False)
-                    out = proc.stdout + proc.stderr
-                    self.assertEqual(proc.returncode, code, out)
-                    self.assertRedacted(out, str(d))
+            for login in LOGIN_SCENARIOS:
+                for args, code in ((["--archive", str(a)], 0),
+                                   (["--archive", str(leaky)], 1),
+                                   (["--archive", str(missing)], 1),
+                                   (["--history", "fixtureperson-no-such-rev"], 1)):
+                    with self.subTest(login=login, args=args[0], code=code, name=Path(args[1]).name):
+                        out_code, out = run_wrapper(checkout, *args, login=login)
+                        self.assertEqual(out_code, code, out)
+                        self.assertRedacted(out, str(d), tmp)
 
     def test_unreadable_archive_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -250,11 +590,7 @@ class ArchiveTests(Base):
 
 class GitTests(Base):
     def git(self, repo, *args, env=None):
-        e = dict(os.environ, GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.com",
-                 GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.com",
-                 GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-        e.update(env or {})
-        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=e)
+        git(repo, *args, env=env)
 
     def test_tracked_and_history(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -454,9 +790,99 @@ class GitTests(Base):
             self.assertRedacted(out)
 
     def test_positive_fixtures_are_excluded_from_tracked_scan(self):
-        code, out = run("--tracked", str(ROOT))
-        # The repository itself must be clean (this is the tracked-tree gate).
+        # The repository itself must be clean under the rules and explicit
+        # synthetic identities (the wrapper's tracked-tree phase is the real
+        # gate with this machine's derived values).
+        code, out = run("--no-derive", "--identity", "fixtureperson", "--identity", "fixturehost",
+                        "--tracked", str(ROOT))
         self.assertEqual(code, 0, out)
+
+
+def physical_base():
+    """A temporary base directory whose physical path the rules do not flag."""
+    mod = load_scanner_module()
+    for base in (tempfile.gettempdir(), "/tmp", "/var/tmp"):
+        real = os.path.realpath(base)
+        if os.path.isdir(real) and os.access(real, os.W_OK) and not mod.Scanner([]).scan_line(real + "/"):
+            return real
+    return None
+
+
+class CheckoutRootTests(Base):
+    """The exact physical checkout root, forbidden, is found in a tracked file."""
+
+    def setUp(self):
+        base = physical_base()
+        if base is None:
+            self.skipTest("no temporary directory outside a personal home path")
+        self._tmp = tempfile.TemporaryDirectory(dir=base)
+        self.addCleanup(self._tmp.cleanup)
+        tmp = Path(self._tmp.name)
+        # Reach the checkout through a symlink so the logical path differs
+        # from the physical root that is forbidden.
+        real_parent = tmp / "-".join(("phys", "q7k"))
+        real_parent.mkdir()
+        alias = tmp / "-".join(("alias", "q7k"))
+        alias.symlink_to(real_parent, target_is_directory=True)
+        self.logical = alias / "-".join(("checkout", "q7k"))
+        self.logical.mkdir()
+        self.root = os.path.realpath(self.logical)
+        self.assertNotEqual(str(self.logical), self.root)
+        self.tracked = {"p.txt": (self.root + "/out\n").encode()}
+
+    def check_pair(self, control, forbidden):
+        code, out = control
+        self.assertEqual(code, 0, out)
+        self.assertEqual(categories(out), {}, out)
+        self.assertIn("PASS", out)
+        code, out = forbidden
+        self.assertEqual(code, 1, out)
+        self.assertEqual(categories(out), {"local_identity": 1}, out)
+        self.assertIn("p.txt:1: local_identity", out)
+        for value in (self.root, self._tmp.name, os.path.realpath(self._tmp.name)):
+            self.assertNotIn(value, out)
+        self.assertRedacted(out)
+
+    def test_scanner_detects_forbidden_physical_checkout_root(self):
+        repo = make_wrapper_checkout(self.logical, self.tracked)
+        toplevel = git(repo, "rev-parse", "--show-toplevel").strip()
+        self.assertEqual(toplevel, self.root)
+        for login in LOGIN_SCENARIOS:
+            with self.subTest(login=login):
+                self.check_pair(run("--no-derive", "--tracked", str(repo), login=login),
+                                run("--no-derive", "--tracked", str(repo), login=login,
+                                    env={FORBID_VAR: toplevel}))
+
+    def test_collision_prone_host_name_is_controlled(self):
+        # A host name equal to a component of the checkout path would make
+        # the control fail; it is found only when the harness supplies it,
+        # never from the ambient host.
+        checkout = make_wrapper_checkout(self.logical, self.tracked)
+        collision = "".join(("check", "out"))
+        for login in LOGIN_SCENARIOS:
+            with self.subTest(login=login):
+                code, out = run_wrapper(checkout, login=login)
+                self.assertEqual(code, 0, out)
+                for kwargs in ({"host": collision, "fqdn": collision + ".example.invalid"},
+                               {"host": SYNTH_HOST, "fqdn": collision}):
+                    with self.subTest(**kwargs):
+                        code, out = run_wrapper(checkout, login=login, **kwargs)
+                        self.assertEqual(code, 1, out)
+                        self.assertEqual(categories(out), {"local_identity": 1}, out)
+                        self.assertIn("p.txt:1: local_identity", out)
+                        self.assertNotIn(self.root, out)
+                        self.assertRedacted(out)
+                        code, out = run("--tracked", str(checkout), login=login, **kwargs)
+                        self.assertEqual(categories(out), {"local_identity": 1}, out)
+
+    def test_wrapper_detects_forbidden_physical_checkout_root(self):
+        checkout = make_wrapper_checkout(self.logical, self.tracked)
+        for login in LOGIN_SCENARIOS:
+            with self.subTest(login=login):
+                control = run_wrapper(checkout, login=login)
+                forbidden = run_wrapper(checkout, login=login, env={FORBID_VAR: self.root})
+                self.check_pair(control, forbidden)
+                self.assertIn("check-privacy.sh: FAIL", forbidden[1])
 
 
 if __name__ == "__main__":

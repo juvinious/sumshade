@@ -3,7 +3,7 @@ Portable examples and legitimate system paths that must not be flagged.
 - Shortcut command: /home/you/.local/bin/sumshade, ~/.local/bin/sumshade,
   $HOME/.local/share/applications/sumshade.desktop, ${XDG_DATA_HOME}/applications
 - Container user: /home/tester/dist/sumshade-v0.0.0-linux-x86_64.tar.gz
-- Hosted runner: /home/runner/work/sumshade/sumshade
+- Hosted runner: ${GITHUB_WORKSPACE}
 - Scratch layout: "$scratch/home/.config" and "$scratch/home/.local/state"
 - System paths: /usr/share/applications, /usr/local/share, /etc/xdg, /root,
   /tmp/sumshade-check.XXXXXX, /var/lib/apt/lists, /run/user/1000

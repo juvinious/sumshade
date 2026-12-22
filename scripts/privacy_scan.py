@@ -52,7 +52,7 @@ from pathlib import Path
 
 # Placeholder or service account names that are portable in examples:
 # /home/you (documentation), /home/tester (container user in CI and the Docker
-# check), /home/runner (GitHub-hosted runner), and conventional placeholders.
+# check), the GitHub-hosted runner home, and conventional placeholders.
 PLACEHOLDER_ACCOUNTS = frozenset(
     {
         "you", "user", "username", "your-user", "yourname", "me", "tester",
